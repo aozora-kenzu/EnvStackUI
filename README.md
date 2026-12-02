@@ -128,7 +128,7 @@ EnvStackUI bundles or connects to the following open-source projects, typography
 
 - **Application Shell & UI**: [Tauri v2](https://v2.tauri.app/), [Rust](https://www.rust-lang.org/), [React](https://react.dev/), [Tailwind CSS](https://tailwindcss.com/), and [Lucide Icons](https://lucide.dev/).
 - **Bundled Typography**:
-  - **IoskeleyMono** — Monospace & code font bundled for UI code views and Adminer.
+  - [**IoskeleyMono**](https://github.com/ahatem/IoskeleyMono/) — Monospace & code font bundled for UI code views and Adminer.
   - [**Ubuntu Sans**](https://github.com/canonical/Ubuntu-Sans-fonts) via [**Fontsource**](https://fontsource.org/fonts/ubuntu-sans) (`@fontsource-variable/ubuntu-sans`) — Variable sans-serif UI font.
 - **Official Package & Runtime Upstreams** (downloaded on-demand in **Packages**):
   - [PHP for Windows](https://windows.php.net/), [Apache Lounge](https://www.apachelounge.com/), [Nginx](https://nginx.org/), [MariaDB](https://mariadb.org/), [PostgreSQL Binaries](https://github.com/theseus-rs/postgresql-binaries), [Redis for Windows](https://github.com/redis-windows/redis-windows), [Node.js](https://nodejs.org/), [Python Standalone Builds](https://github.com/astral-sh/python-build-standalone), [Go](https://go.dev/), [Git for Windows (`PortableGit`)](https://github.com/git-for-windows/git), [Composer](https://getcomposer.org/), [Mailpit](https://github.com/axllent/mailpit), and [Adminer](https://github.com/vrana/adminer).
