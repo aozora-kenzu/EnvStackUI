@@ -29,6 +29,8 @@ export const api = {
     invoke<AppBootstrap>('remove_external_bin_root', { path }),
   linkServiceBinaryFolder: (kind: string, path: string) =>
     invoke<AppBootstrap>('link_service_binary_folder', { kind, path }),
+  updateServiceSelection: (webServer: string, enabledServices: string[]) =>
+    invoke<AppBootstrap>('update_service_selection', { webServer, enabledServices }),
 
   startService: (id: string) => invoke<ServiceStatus[]>('start_service', { id }),
   stopService: (id: string) => invoke<ServiceStatus[]>('stop_service', { id }),
@@ -49,6 +51,8 @@ export const api = {
   listDatabases: (engine: string) => invoke<string[]>('list_databases', { engine }),
   createDatabase: (engine: string, name: string) =>
     invoke<string[]>('create_database', { engine, name }),
+  deleteDatabase: (engine: string, name: string) =>
+    invoke<string[]>('delete_database', { engine, name }),
   getPhpExtensions: () => invoke<PhpExtensionsPayload>('get_php_extensions'),
   togglePhpExtension: (name: string, enabled: boolean) =>
     invoke<PhpExtensionsPayload>('toggle_php_extension', { name, enabled }),
@@ -59,6 +63,8 @@ export const api = {
     invoke<void>('open_terminal', { profile: profile ?? null, cwd: cwd ?? null }),
   syncUserPath: () => invoke<string[]>('sync_user_path'),
   clearUserPath: () => invoke<AppBootstrap>('clear_user_path'),
+  toggleRuntimeUserPath: (kind: string, enable: boolean) =>
+    invoke<AppBootstrap>('toggle_runtime_user_path', { kind, enable }),
 
   openPathInExplorer: (path: string) => invoke<void>('open_path_in_explorer', { path }),
   openAdminer: () => invoke<string>('open_adminer'),
@@ -128,7 +134,7 @@ export const api = {
       directory: false,
       multiple: false,
       title,
-      filters: [{ name: 'Archives', extensions: ['zip', 'gz', 'tgz', 'phar'] }],
+      filters: [{ name: 'Archives', extensions: ['zip', 'gz', 'tgz', '7z', 'phar', 'exe'] }],
     });
     return typeof selected === 'string' ? selected : null;
   },

@@ -67,6 +67,9 @@ export function OverviewView({
   const { t, format } = useI18n();
 
   const runningCount = bootstrap.services.filter((s) => s.state === 'running').length;
+  const hasRunning = bootstrap.services.some(
+    (s) => s.state === 'running' || s.state === 'starting',
+  );
   const totalServices = bootstrap.services.length;
   const anyInstalled = bootstrap.services.some((s) => s.installed);
   const mailpitRunning = bootstrap.services.some(
@@ -106,7 +109,7 @@ export function OverviewView({
         <div className="flex items-center gap-1.5 flex-wrap">
           <button
             type="button"
-            disabled={busyAll || !anyInstalled}
+            disabled={busyAll || !anyInstalled || hasRunning}
             onClick={onStartAll}
             className="ui-btn ui-btn-primary text-[11px]"
           >

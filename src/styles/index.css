@@ -1,5 +1,91 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: "IoskeleyMono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  size-adjust: 103%;
+  src: url("../assets/fonts/IoskeleyMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IoskeleyMono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  size-adjust: 103%;
+  src: url("../assets/fonts/IoskeleyMono-Medium.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IoskeleyMono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  size-adjust: 103%;
+  src: url("../assets/fonts/IoskeleyMono-SemiBold.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IoskeleyMono";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  size-adjust: 103%;
+  src: url("../assets/fonts/IoskeleyMono-Bold.woff2") format("woff2");
+}
+
+:root {
+  --font-ui: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "IoskeleyMono", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  --font-size-base: 13px;
+}
+
+:root[data-ui-font="system"] {
+  --font-ui: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+:root[data-ui-font="ubuntu-sans"] {
+  --font-ui: "Ubuntu Sans Variable", "Segoe UI", system-ui, sans-serif;
+}
+
+:root[data-ui-font="inter"] {
+  --font-ui: "Inter", "Segoe UI", system-ui, sans-serif;
+}
+
+:root[data-ui-font="ioskeley-mono"] {
+  --font-ui: "IoskeleyMono", "Cascadia Code", Consolas, monospace;
+}
+
+:root[data-mono-font="ioskeley-mono"] {
+  --font-mono: "IoskeleyMono", "Cascadia Code", Consolas, monospace;
+}
+
+:root[data-mono-font="cascadia"] {
+  --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
+}
+
+:root[data-mono-font="jetbrains"] {
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+
+:root[data-mono-font="consolas"] {
+  --font-mono: Consolas, "Courier New", monospace;
+}
+
+:root[data-font-size="compact"] {
+  --font-size-base: 12px;
+}
+
+:root[data-font-size="default"] {
+  --font-size-base: 13px;
+}
+
+:root[data-font-size="comfortable"] {
+  --font-size-base: 14px;
+}
+
 :root,
 [data-theme="dark"] {
   --bg-app: #21252b;
@@ -65,18 +151,25 @@ body,
   overflow: hidden;
   background: var(--bg-app);
   color: var(--text-primary);
-  font-family: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
-  font-size: 13px;
+  font-family: var(--font-ui);
+  font-size: var(--font-size-base);
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   user-select: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
 }
 
 .font-mono,
 code,
 pre,
 .mono {
-  font-family: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-family: var(--font-mono);
 }
 
 .selectable {
@@ -206,6 +299,32 @@ pre,
   .ui-input:focus,
   .ui-select:focus {
     border-color: var(--accent);
+  }
+
+  .sidebar-nav-item {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .sidebar-nav-item::after {
+    content: '';
+    position: absolute;
+    left: 6px;
+    right: 6px;
+    bottom: 2px;
+    height: 2px;
+    border-radius: 999px;
+    background: var(--accent);
+    transform: scaleX(0);
+    transform-origin: left center;
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 480ms cubic-bezier(0.22, 1, 0.36, 1), opacity 340ms ease;
+  }
+
+  .sidebar-nav-item:hover:not(:disabled)::after {
+    transform: scaleX(1);
+    opacity: 0.9;
   }
 }
 

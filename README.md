@@ -6,7 +6,7 @@
 
 **Portable Local Web Stack & Multi-Runtime Manager for Windows**
 
-Fast, clean, zero-nag, 100% portable `.exe` — manage **Nginx**, **Apache**, **PHP**, **MariaDB / MySQL**, **Mailpit**, local HTTPS virtual hosts, and multi-runtime toolchains from one sleek desktop workspace.
+Fast, clean, zero-nag, 100% portable `.exe` — manage **Apache**, **Nginx**, **PHP**, **MariaDB / MySQL**, **PostgreSQL**, **Redis**, **Mailpit**, local HTTPS virtual hosts, and multi-runtime toolchains from one sleek desktop workspace.
 
 [![Latest Release](https://img.shields.io/github/v/release/aozora-kenzu/EnvStackUI?style=flat-square&color=74ade8)](https://github.com/aozora-kenzu/EnvStackUI/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/aozora-kenzu/EnvStackUI/total?style=flat-square&color=e5c07b)](https://github.com/aozora-kenzu/EnvStackUI/releases)
@@ -21,19 +21,18 @@ Fast, clean, zero-nag, 100% portable `.exe` — manage **Nginx**, **Apache**, **
 
 ## Key Features
 
-- **100% Portable & Zero Nag** — Single standalone `.exe` (~16 MB). No installer, no license popups, no background bloat, no OS pollution.
+- **100% Portable & Zero Nag** — Single standalone `.exe` (~18 MB) with zero startup white flash. No installer, no license popups, no background bloat, no OS pollution.
 - **1-Click Self-Update** — Built-in **Update & Restart** replaces the executable in-place with automatic PE & SHA-256 checksum verification and rollback safety.
-- **Core Local Services** — Start, stop, restart, restart all, and switch versions for **Apache** (default ports `80 / 443`, `LogFormat` + `mod_php` / Windows FastCGI), **Nginx** (ports `8080 / 8443`), **PHP FastCGI** (auto-respawn supervisor + TS/NTS detection), **MariaDB / MySQL**, **PostgreSQL**, **Redis**, and **Mailpit** (SMTP + Web UI). Includes pre-start config syntax validation (`httpd -t` / `nginx -t`), port-conflict diagnostics, and **1-Click Create Database**.
+- **Active Stack Selector (`Choose Services`) & Unified Ports (`80 / 443`)** — Pick **Apache**, **Nginx**, or **None** as your active web server without port collisions, selectively enable optional services (**MariaDB / MySQL**, **PostgreSQL**, **Redis**, **Mailpit**), and let **PHP FastCGI** appear automatically whenever needed. Includes pre-start config syntax validation (`httpd -t` / `nginx -t`), stale-worker port cleanup, and **Create / Delete Database** modals.
 - **Per-Project PHP Version Pinning** — Assign a dedicated PHP version per virtual host in **Sites** (persisted via `.envstackrc` + `envstack.json`), backed by isolated FastCGI worker ports and matching Portable Terminal `PATH`.
 - **One-Click PHP Extensions & Xdebug** — Toggle PHP extensions (`gd`, `intl`, `zip`, `curl`, `xdebug`, etc.) inside `etc/php/php.ini` cleanly without manual editing.
 - **Auto Virtual Hosts, Linked Projects & Local HTTPS (`*.test`)** — Watches `www/`, auto-seeds a built-in EnvStackUI landing page (`www/index.php`), lets you link external project folders outside `www/`, auto-detects `/public`, generates Nginx & Apache configs, issues trusted local TLS certificates via **EnvStackUI Local Dev CA**, and supports both Windows `hosts` sync and one-click **Wildcard DNS (`*.test` + subdomains via Windows NRPT)** with non-blocking On-Demand UAC.
-- **Live Mailpit Email Popup** — Shows a native bottom-right desktop notification whenever a local email arrives (even when minimized to System Tray); click the popup to open the message directly in **Mailpit Web UI**.
-- **Online Package Manager & Custom Importer** — Browse and install official builds of **PHP** (`windows.php.net`), **Node.js**, **Python** (`astral-sh/python-build-standalone`), **Nginx**, **Apache**, **MariaDB**, **PostgreSQL** (`theseus-rs/postgresql-binaries`), **Redis**, **Go**, **Mailpit**, **Composer**, and **Adminer** with live download speed, ETA, file sizes, smart filters, and uninstall support — or import any `.zip` / `.tar.gz` archive from a URL or local file.
+- **Live Mailpit Email Popup & Automatic Log Tabs** — Native desktop popup notification when Mailpit receives local email (click to open in Web UI), plus an automatic **Live Log Viewer** that hides empty logs by default and reveals new tabs as services write output.
+- **Online Package Manager (Including PortableGit + `.7z`)** — Browse and install official builds of **PHP**, **Node.js**, **Python**, **Nginx**, **Apache**, **MariaDB**, **PostgreSQL**, **Redis**, **Go**, **Git (PortableGit + Git Bash)** via native pure-Rust 7z-SFX extraction, **Mailpit**, **Composer**, and **Adminer** with live download speed, ETA, file sizes, smart filters, and uninstall support — or import any `.zip` / `.tar.gz` / `.7z` archive.
 - **CLI (`envstack`) & Built-in MCP Server** — Manage sites, PHP version pins, logs, and databases from the terminal (`envstack status`, `envstack sites`, `envstack pin`, `envstack db`), or connect AI coding agents via `envstack-ui.exe mcp` over stdio JSON-RPC.
-- **Hybrid Binary Linking** — Reuse existing toolchains on disk (e.g. `C:\AppPath` or other portable folders) without duplicating files, and unlink anytime.
-- **Multi-Runtime Portable Terminal & User PATH** — Launch Windows Terminal, PowerShell, Git Bash, or CMD with isolated active toolchains in `PATH`, or optionally sync/clean `HKCU` User `PATH`.
-- **Auto-Hosted Adminer + External DB Client** — One-click dark-themed **Adminer** (`/__adminer`) or launch HeidiSQL / DBeaver / TablePlus.
-- **Bilingual & Dual Theme** — Instant switching between **English** / **Bahasa Indonesia** and **One Dark** / **One Light**, plus `Ctrl+K` Command Palette, Custom App Context Menu, Single-Instance protection, and built-in GitHub Update Checker.
+- **Multi-Runtime Portable Terminal, Isolated Git Bash & Per-Runtime `PATH`** — Launch Windows Terminal, PowerShell, Git Bash (always prioritizing EnvStackUI's portable Git even if omitted from Windows `PATH`), or CMD, and toggle individual runtimes directly into `HKCU` User `PATH` with per-runtime **`+ PATH` / `✓ PATH`** controls.
+- **Auto-Hosted Modern Adminer** — One-click redesigned dark/light **Adminer** (`/__adminer`) synced with your chosen EnvStackUI fonts & scale, plus passwordless loopback (`127.0.0.1` / `::1`) local development login and external DB client launching (HeidiSQL / DBeaver / TablePlus).
+- **Bilingual, Custom Typography & Dual Theme** — Switch cleanly between **English** / **Bahasa Indonesia**, **One Dark** / **One Light**, custom UI & monospace fonts (**Ubuntu Sans**, **IoskeleyMono**, etc.), `Ctrl+K` Command Palette, Custom Context Menu, Single-Instance protection, and built-in GitHub Update Checker.
 
 ---
 
@@ -42,14 +41,23 @@ Fast, clean, zero-nag, 100% portable `.exe` — manage **Nginx**, **Apache**, **
 ### Environment Overview
 ![EnvStackUI Overview](screenshots/overview.png)
 
-### Core Services
+### Active Stack Selector & Core Services
 ![EnvStackUI Core Services](screenshots/services.png)
 
 ### Virtual Hosts & Local SSL
 ![EnvStackUI Virtual Hosts and SSL](screenshots/sites.png)
 
-### Portable Package Manager (Online Versions, Filters & Sizes)
+### Multi-Runtime Switcher, Terminal Launcher & Per-Runtime PATH
+![EnvStackUI Runtimes and PATH](screenshots/runtimes.png)
+
+### Portable Package Manager (Including PortableGit + Git Bash)
 ![EnvStackUI Package Manager](screenshots/packages.png)
+
+### Automatic Live Log Viewer
+![EnvStackUI Logs](screenshots/logs.png)
+
+### Typography, Theme & Settings
+![EnvStackUI Settings](screenshots/settings.png)
 
 ### About & Auto Update Checker
 ![EnvStackUI About Modal](screenshots/about.png)
@@ -58,7 +66,7 @@ Fast, clean, zero-nag, 100% portable `.exe` — manage **Nginx**, **Apache**, **
 
 ## Quick Start
 
-1. Download **`EnvStackUI-v1.1.0-win-x64-portable.exe`** (or **`EnvStackUI-v1.1.0-win-x64-portable.zip`**) from [**GitHub Releases**](https://github.com/aozora-kenzu/EnvStackUI/releases/latest).
+1. Download **`EnvStackUI-v1.2.0-win-x64-portable.exe`** (or **`EnvStackUI-v1.2.0-win-x64-portable.zip`**) from [**GitHub Releases**](https://github.com/aozora-kenzu/EnvStackUI/releases/latest).
 2. Place it in any portable folder (for example `D:\Apps\EnvStackUI\EnvStackUI.exe`) and run it — no installation required.
 3. On first launch, EnvStackUI automatically creates its portable directory layout alongside the executable:
 
@@ -75,7 +83,7 @@ EnvStackUI/
 └── usr/          # Bundled utilities (Adminer)
 ```
 
-4. Install runtimes from the **Packages** tab (or link an existing folder via **Services → Link Binary Folder**), then click **Start All**.
+4. Install runtimes from the **Packages** tab (or link an existing folder via **Services → Link Binary Folder**), select your active web server and services via **Choose Services**, then click **Start All**.
 
 ---
 
@@ -111,6 +119,19 @@ npm run build:portable
 # Run Rust unit tests
 cd src-tauri && cargo test
 ```
+
+---
+
+## Credits & Third-Party Sources
+
+EnvStackUI bundles or connects to the following open-source projects, typography assets, and official package distributions:
+
+- **Application Shell & UI**: [Tauri v2](https://v2.tauri.app/), [Rust](https://www.rust-lang.org/), [React](https://react.dev/), [Tailwind CSS](https://tailwindcss.com/), and [Lucide Icons](https://lucide.dev/).
+- **Bundled Typography**:
+  - **IoskeleyMono** — Monospace & code font bundled for UI code views and Adminer.
+  - [**Ubuntu Sans**](https://github.com/canonical/Ubuntu-Sans-fonts) via [**Fontsource**](https://fontsource.org/fonts/ubuntu-sans) (`@fontsource-variable/ubuntu-sans`) — Variable sans-serif UI font.
+- **Official Package & Runtime Upstreams** (downloaded on-demand in **Packages**):
+  - [PHP for Windows](https://windows.php.net/), [Apache Lounge](https://www.apachelounge.com/), [Nginx](https://nginx.org/), [MariaDB](https://mariadb.org/), [PostgreSQL Binaries](https://github.com/theseus-rs/postgresql-binaries), [Redis for Windows](https://github.com/redis-windows/redis-windows), [Node.js](https://nodejs.org/), [Python Standalone Builds](https://github.com/astral-sh/python-build-standalone), [Go](https://go.dev/), [Git for Windows (`PortableGit`)](https://github.com/git-for-windows/git), [Composer](https://getcomposer.org/), [Mailpit](https://github.com/axllent/mailpit), and [Adminer](https://github.com/vrana/adminer).
 
 ---
 

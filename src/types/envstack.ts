@@ -25,6 +25,9 @@ export interface PortConfig {
 export interface AppConfig {
   language: LanguageCode;
   theme: ThemeMode;
+  ui_font?: string;
+  mono_font?: string;
+  font_size?: string;
   www_root: string | null;
   tld: string;
   auto_vhost: boolean;
@@ -44,6 +47,8 @@ export interface AppConfig {
   linked_sites?: string[];
   wildcard_dns_enabled?: boolean;
   site_php_versions?: Record<string, string>;
+  active_web_server?: 'apache' | 'nginx' | 'none' | string;
+  enabled_services?: string[] | null;
 }
 
 export interface BinaryItem {

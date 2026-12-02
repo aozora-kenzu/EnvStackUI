@@ -53,6 +53,7 @@ export function Sidebar({
 }: SidebarProps) {
   const { t } = useI18n();
   const runningCount = services.filter((s) => s.state === 'running').length;
+  const hasRunning = services.some((s) => s.state === 'running' || s.state === 'starting');
   const anyInstalled = services.some((s) => s.installed);
   const mailpitRunning = services.some((s) => s.id === 'mailpit' && s.state === 'running');
 
@@ -113,7 +114,7 @@ export function Sidebar({
               key={item.id}
               type="button"
               onClick={() => onSelectTab(item.id)}
-              className="ui-icon-btn w-full justify-between px-2.5 py-1.5 text-[12px] font-medium border"
+              className="ui-icon-btn sidebar-nav-item w-full justify-between px-2.5 py-1.5 text-[12px] font-medium border"
               style={{
                 background: active ? 'var(--bg-active)' : 'transparent',
                 borderColor: active ? 'var(--border)' : 'transparent',
@@ -157,12 +158,12 @@ export function Sidebar({
           {t.sidebar.quickActions}
         </div>
 
-        <div className="grid grid-cols-2 gap-1">
+        <div className="flex flex-col gap-1">
           <button
             type="button"
-            disabled={busyAll || !anyInstalled}
+            disabled={busyAll || !anyInstalled || hasRunning}
             onClick={onStartAll}
-            className="ui-btn text-[11px] py-1"
+            className="ui-btn w-full whitespace-nowrap text-[11px] py-1"
           >
             {busyAll ? (
               <Loader2 size={11} className="animate-spin" />
@@ -171,32 +172,33 @@ export function Sidebar({
             )}
             <span>{t.sidebar.startAll}</span>
           </button>
+
+          <button
+            type="button"
+            disabled={busyAll || runningCount === 0}
+            onClick={onRestartAll}
+            className="ui-btn w-full whitespace-nowrap text-[11px] py-1"
+          >
+            <RotateCw size={11} className={busyAll ? 'animate-spin' : ''} style={{ color: 'var(--amber)' }} />
+            <span>{t.sidebar.restartAll}</span>
+          </button>
+
           <button
             type="button"
             disabled={busyAll || runningCount === 0}
             onClick={onStopAll}
-            className="ui-btn text-[11px] py-1"
+            className="ui-btn w-full whitespace-nowrap text-[11px] py-1"
           >
             <Square size={11} style={{ color: 'var(--red)' }} />
             <span>{t.sidebar.stopAll}</span>
           </button>
         </div>
 
-        <button
-          type="button"
-          disabled={busyAll || runningCount === 0}
-          onClick={onRestartAll}
-          className="ui-btn w-full text-[11px] py-1"
-        >
-          <RotateCw size={11} className={busyAll ? 'animate-spin' : ''} style={{ color: 'var(--amber)' }} />
-          <span>{t.sidebar.restartAll}</span>
-        </button>
-
         <div className="flex flex-col gap-0.5">
           <button
             type="button"
             onClick={onOpenAdminer}
-            className="ui-icon-btn w-full px-2 py-1 text-[11px]"
+            className="ui-icon-btn sidebar-nav-item w-full px-2 py-1 text-[11px]"
             style={{ color: 'var(--text-muted)' }}
           >
             <Database size={12} style={{ color: 'var(--accent)' }} />
@@ -207,7 +209,7 @@ export function Sidebar({
             type="button"
             disabled={!mailpitRunning}
             onClick={onOpenMailpit}
-            className="ui-icon-btn w-full justify-between px-2 py-1 text-[11px]"
+            className="ui-icon-btn sidebar-nav-item w-full justify-between px-2 py-1 text-[11px]"
             style={{ color: 'var(--text-muted)' }}
           >
             <span className="flex items-center gap-2">
@@ -227,7 +229,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onOpenWww}
-            className="ui-icon-btn w-full px-2 py-1 text-[11px]"
+            className="ui-icon-btn sidebar-nav-item w-full px-2 py-1 text-[11px]"
             style={{ color: 'var(--text-muted)' }}
           >
             <FolderOpen size={12} />
@@ -238,7 +240,7 @@ export function Sidebar({
             type="button"
             disabled={rescanning}
             onClick={onRescan}
-            className="ui-icon-btn w-full px-2 py-1 text-[11px]"
+            className="ui-icon-btn sidebar-nav-item w-full px-2 py-1 text-[11px]"
             style={{ color: 'var(--text-muted)' }}
           >
             <RefreshCw size={12} className={rescanning ? 'animate-spin' : ''} />

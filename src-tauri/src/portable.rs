@@ -15,6 +15,24 @@ pub const ALL_BINARY_KINDS: [&str; 12] = [
     "python", "go",
 ];
 
+pub const OPTIONAL_SERVICES: [&str; 4] = ["mysql", "postgres", "redis", "mailpit"];
+
+pub fn normalize_web_server(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "nginx" => "nginx",
+        "none" => "none",
+        _ => "apache",
+    }
+}
+
+pub fn normalize_enabled_services(list: &[String]) -> Vec<String> {
+    OPTIONAL_SERVICES
+        .iter()
+        .filter(|id| list.iter().any(|item| item.trim().eq_ignore_ascii_case(id)))
+        .map(|id| (*id).to_string())
+        .collect()
+}
+
 fn default_postgres_port() -> u16 {
     5432
 }
@@ -42,8 +60,8 @@ pub struct PortConfig {
 impl Default for PortConfig {
     fn default() -> Self {
         Self {
-            nginx_http: 8080,
-            nginx_https: 8443,
+            nginx_http: 80,
+            nginx_https: 443,
             apache_http: 80,
             apache_https: 443,
             php_cgi: 9000,
@@ -56,11 +74,29 @@ impl Default for PortConfig {
     }
 }
 
+fn default_ui_font() -> String {
+    "system".to_string()
+}
+
+fn default_mono_font() -> String {
+    "ioskeley-mono".to_string()
+}
+
+fn default_font_size() -> String {
+    "default".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub language: String,
     pub theme: String,
+    #[serde(default = "default_ui_font")]
+    pub ui_font: String,
+    #[serde(default = "default_mono_font")]
+    pub mono_font: String,
+    #[serde(default = "default_font_size")]
+    pub font_size: String,
     pub www_root: Option<String>,
     pub tld: String,
     pub auto_vhost: bool,
@@ -81,6 +117,10 @@ pub struct AppConfig {
     pub wildcard_dns_enabled: bool,
     #[serde(default)]
     pub site_php_versions: HashMap<String, String>,
+    #[serde(default)]
+    pub active_web_server: String,
+    #[serde(default)]
+    pub enabled_services: Option<Vec<String>>,
 }
 
 impl Default for AppConfig {
@@ -88,6 +128,9 @@ impl Default for AppConfig {
         Self {
             language: "en".to_string(),
             theme: "dark".to_string(),
+            ui_font: default_ui_font(),
+            mono_font: default_mono_font(),
+            font_size: default_font_size(),
             www_root: None,
             tld: "test".to_string(),
             auto_vhost: true,
@@ -107,6 +150,8 @@ impl Default for AppConfig {
             linked_sites: Vec::new(),
             wildcard_dns_enabled: false,
             site_php_versions: HashMap::new(),
+            active_web_server: String::new(),
+            enabled_services: None,
         }
     }
 }

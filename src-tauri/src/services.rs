@@ -51,34 +51,45 @@ impl ServiceManager {
     }
 
     pub fn is_port_free(port: u16) -> bool {
-        TcpListener::bind(("127.0.0.1", port)).is_ok()
+        TcpListener::bind(("0.0.0.0", port)).is_ok()
+            && TcpListener::bind(("127.0.0.1", port)).is_ok()
     }
 
-    pub fn describe_port_holder(port: u16) -> Option<String> {
-        let netstat = Command::new("netstat")
+    pub fn find_listening_pids_on_port(port: u16) -> Vec<u32> {
+        let Ok(netstat) = Command::new("netstat")
             .args(["-ano", "-p", "TCP"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
-            .ok()?;
+        else {
+            return Vec::new();
+        };
         let stdout = String::from_utf8_lossy(&netstat.stdout);
         let needle = format!(":{port}");
+        let mut pids = Vec::new();
 
-        let mut pid_found: Option<u32> = None;
         for line in stdout.lines() {
             let cols: Vec<&str> = line.split_whitespace().collect();
             if cols.len() >= 5 && cols[3].eq_ignore_ascii_case("LISTENING") {
                 if let Some(addr_port) = cols[1].rsplit(':').next() {
                     if addr_port == port.to_string() && cols[1].contains(&needle) {
                         if let Ok(pid) = cols[4].parse::<u32>() {
-                            pid_found = Some(pid);
-                            break;
+                            if !pids.contains(&pid) {
+                                pids.push(pid);
+                            }
                         }
                     }
                 }
             }
         }
+        pids
+    }
 
-        let pid = pid_found?;
+    pub fn find_listening_pid_on_port(port: u16) -> Option<u32> {
+        Self::find_listening_pids_on_port(port).into_iter().next()
+    }
+
+    pub fn describe_port_holder(port: u16) -> Option<String> {
+        let pid = Self::find_listening_pid_on_port(port)?;
         if pid == 4 {
             return Some("System (IIS / HTTP.sys) (PID 4)".to_string());
         }
@@ -268,8 +279,10 @@ impl ServiceManager {
     }
 
     pub fn stop_service(&self, id: &str, paths: &PortablePaths, app: Option<&AppHandle>) -> Result<()> {
+        let mut stopped_port = 0u16;
         let entry = self.procs.lock().unwrap().remove(id);
         if let Some(mut proc_info) = entry {
+            stopped_port = proc_info.port;
             proc_info.desired_running = false;
             let mut exited_gracefully = false;
 
@@ -360,18 +373,53 @@ impl ServiceManager {
                         }
                     }
                 }
+            } else if id == "nginx" {
+                if let Some(exe) = proc_info.exe_path.as_ref() {
+                    if let Some(nginx_dir) = exe.parent() {
+                        let conf_path = paths.etc_nginx.join("nginx.conf");
+                        if conf_path.is_file() {
+                            let _ = Command::new(exe)
+                                .args([
+                                    "-p",
+                                    &slash_path(nginx_dir),
+                                    "-c",
+                                    &slash_path(&conf_path),
+                                    "-s",
+                                    "stop",
+                                ])
+                                .current_dir(nginx_dir)
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .creation_flags(CREATE_NO_WINDOW)
+                                .output();
+                            let deadline = std::time::Instant::now()
+                                + std::time::Duration::from_millis(800);
+                            while std::time::Instant::now() < deadline {
+                                if let Some(child) = proc_info.child.as_mut() {
+                                    if let Ok(Some(_)) = child.try_wait() {
+                                        exited_gracefully = true;
+                                        break;
+                                    }
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(50));
+                            }
+                        }
+                    }
+                }
             }
 
             if !exited_gracefully {
+                // Kill the full process tree BEFORE reaping the parent handle so child workers
+                // (e.g. Apache mpm_winnt worker holding port 80) do not become orphans.
+                kill_process_tree(proc_info.pid);
                 if let Some(mut child) = proc_info.child.take() {
                     let _ = child.kill();
                     let _ = child.wait();
                 }
-                kill_process_tree(proc_info.pid);
             }
         }
 
-        // Also clean up nginx or apache pid files if present
+        // Also clean up nginx or apache pid files and any lingering worker processes
         if id == "nginx" {
             let pid_file = paths.tmp.join("nginx.pid");
             if let Ok(pid_str) = fs::read_to_string(&pid_file) {
@@ -379,6 +427,9 @@ impl ServiceManager {
                     kill_process_tree(pid);
                 }
                 let _ = fs::remove_file(pid_file);
+            }
+            if stopped_port > 0 {
+                kill_listening_process_if_image(stopped_port, "nginx.exe");
             }
         } else if id == "apache" {
             let pid_file = paths.tmp.join("httpd.pid");
@@ -388,6 +439,13 @@ impl ServiceManager {
                 }
                 let _ = fs::remove_file(pid_file);
             }
+            if stopped_port > 0 {
+                kill_listening_process_if_image(stopped_port, "httpd.exe");
+            }
+        }
+
+        if stopped_port > 0 {
+            wait_for_port_free(stopped_port, 2500);
         }
 
         if id == "php" {
@@ -423,6 +481,42 @@ impl ServiceManager {
         }
     }
 
+    pub fn cleanup_web_server_ports(
+        &self,
+        id: &str,
+        http_port: u16,
+        https_port: u16,
+        paths: &PortablePaths,
+    ) {
+        let (pid_name, expected_image) = match id {
+            "nginx" => ("nginx.pid", "nginx.exe"),
+            "apache" => ("httpd.pid", "httpd.exe"),
+            _ => return,
+        };
+
+        let pid_file = paths.tmp.join(pid_name);
+        if let Ok(pid_str) = fs::read_to_string(&pid_file) {
+            if let Ok(pid) = pid_str.trim().parse::<u32>() {
+                if image_name_for_pid(pid)
+                    .map(|img| img.eq_ignore_ascii_case(expected_image))
+                    .unwrap_or(false)
+                {
+                    kill_process_tree(pid);
+                }
+            }
+            let _ = fs::remove_file(pid_file);
+        }
+
+        if http_port > 0 {
+            kill_listening_process_if_image(http_port, expected_image);
+            wait_for_port_free(http_port, 1500);
+        }
+        if https_port > 0 {
+            kill_listening_process_if_image(https_port, expected_image);
+            wait_for_port_free(https_port, 1500);
+        }
+    }
+
     pub fn stop_all(&self, paths: &PortablePaths, app: Option<&AppHandle>) {
         for id in ALL_SERVICES {
             let _ = self.stop_service(id, paths, app);
@@ -437,6 +531,13 @@ impl ServiceManager {
         config: &AppConfig,
         inventory: &Inventory,
     ) -> Result<()> {
+        self.cleanup_web_server_ports(
+            "nginx",
+            config.ports.nginx_http,
+            if config.auto_ssl { config.ports.nginx_https } else { 0 },
+            paths,
+        );
+
         if !Self::is_port_free(config.ports.nginx_http) {
             return Err(Self::port_in_use_error(config.ports.nginx_http, "Nginx HTTP"));
         }
@@ -478,12 +579,13 @@ impl ServiceManager {
             }
         }
 
+        let err_log_path = paths.logs.join("nginx-error.log");
         let log_err = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(paths.logs.join("nginx-error.log"))?;
+            .open(&err_log_path)?;
 
-        let child = Command::new(&bin.exe_path)
+        let mut child = Command::new(&bin.exe_path)
             .args([
                 "-p",
                 &slash_path(nginx_dir),
@@ -496,6 +598,32 @@ impl ServiceManager {
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .with_context(|| format!("Failed to spawn {}", bin.exe_path))?;
+
+        for _ in 0..6 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if let Ok(Some(status)) = child.try_wait() {
+                let tail = fs::read_to_string(&err_log_path)
+                    .ok()
+                    .map(|raw| {
+                        raw.lines()
+                            .rev()
+                            .filter(|l| !l.trim().is_empty())
+                            .take(3)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    })
+                    .unwrap_or_default();
+                let detail = if tail.is_empty() {
+                    format!("Nginx exited immediately ({status})")
+                } else {
+                    format!("Nginx exited immediately ({status}): {tail}")
+                };
+                return Err(anyhow!(detail));
+            }
+        }
 
         let pid = child.id();
         self.procs.lock().unwrap().insert(
@@ -518,6 +646,13 @@ impl ServiceManager {
         config: &AppConfig,
         inventory: &Inventory,
     ) -> Result<()> {
+        self.cleanup_web_server_ports(
+            "apache",
+            config.ports.apache_http,
+            if config.auto_ssl { config.ports.apache_https } else { 0 },
+            paths,
+        );
+
         if !Self::is_port_free(config.ports.apache_http) {
             return Err(Self::port_in_use_error(config.ports.apache_http, "Apache HTTP"));
         }
@@ -553,12 +688,13 @@ impl ServiceManager {
             }
         }
 
+        let err_log_path = paths.logs.join("apache-error.log");
         let log_err = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(paths.logs.join("apache-error.log"))?;
+            .open(&err_log_path)?;
 
-        let child = Command::new(&bin.exe_path)
+        let mut child = Command::new(&bin.exe_path)
             .args(["-f", &slash_path(&conf_path), "-DFOREGROUND"])
             .current_dir(&apache_root)
             .stdout(Stdio::null())
@@ -566,6 +702,32 @@ impl ServiceManager {
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .with_context(|| format!("Failed to spawn {}", bin.exe_path))?;
+
+        for _ in 0..7 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if let Ok(Some(status)) = child.try_wait() {
+                let tail = fs::read_to_string(&err_log_path)
+                    .ok()
+                    .map(|raw| {
+                        raw.lines()
+                            .rev()
+                            .filter(|l| !l.trim().is_empty())
+                            .take(3)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    })
+                    .unwrap_or_default();
+                let detail = if tail.is_empty() {
+                    format!("Apache exited immediately ({status})")
+                } else {
+                    format!("Apache exited immediately ({status}): {tail}")
+                };
+                return Err(anyhow!(detail));
+            }
+        }
 
         let pid = child.id();
         self.procs.lock().unwrap().insert(
@@ -955,7 +1117,7 @@ fn write_nginx_main_conf(
     let temp_root = slash_path(&paths.tmp);
 
     let conf = format!(
-        r#"worker_processes  auto;
+        r#"worker_processes  1;
 error_log  "{error_log}" warn;
 pid        "{pid_file}";
 
@@ -1040,6 +1202,7 @@ fn write_apache_main_conf(
     let active_php = get_active_binary(inventory, config, "php");
     let mut php_module_block = String::new();
     let mut fcgi_handler_block = String::new();
+    let mut localhost_fcgi_block = String::new();
 
     if let Some(php) = active_php {
         let php_dir = Path::new(&php.root_dir);
@@ -1086,8 +1249,52 @@ ProxyFCGISetEnvIf "reqenv('SCRIPT_FILENAME') =~ m#^(?:proxy:fcgi://[^/]+)?/([A-Z
 "#,
                 config.ports.php_cgi
             );
+            localhost_fcgi_block = format!(
+                r#"    ProxyFCGIBackendType GENERIC
+    ProxyFCGISetEnvIf "reqenv('SCRIPT_FILENAME') =~ m#^(?:proxy:fcgi://[^/]+)?/([A-Za-z]:/.*)#" SCRIPT_FILENAME "$1"
+    <FilesMatch \.php$>
+        SetHandler "proxy:fcgi://127.0.0.1:{}/"
+    </FilesMatch>"#,
+                config.ports.php_cgi
+            );
         }
     }
+
+    let localhost_ssl_block = if config.auto_ssl {
+        if let Ok((cert_path, key_path)) = crate::ssl::ensure_site_cert(&paths.etc_ssl, "localhost")
+        {
+            let cert = slash_path(&cert_path);
+            let key = slash_path(&key_path);
+            let https_port = config.ports.apache_https;
+            format!(
+                r#"
+<VirtualHost *:{https_port}>
+    DocumentRoot "{www_root}"
+    ServerName localhost
+    ServerAlias 127.0.0.1
+    SSLEngine on
+    SSLCertificateFile "{cert}"
+    SSLCertificateKeyFile "{key}"
+    <Directory "{www_root}">
+        Options Indexes FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+    Alias /__adminer "{adminer_dir}"
+    <Directory "{adminer_dir}">
+        Options Indexes FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+{localhost_fcgi_block}
+</VirtualHost>"#
+            )
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
 
     let conf = format!(
         r#"Define SRVROOT "{srvroot_slash}"
@@ -1150,6 +1357,25 @@ Alias /__adminer "{adminer_dir}"
 </Directory>
 
 {fcgi_handler_block}
+
+<VirtualHost *:{http_port}>
+    DocumentRoot "{www_root}"
+    ServerName localhost
+    ServerAlias 127.0.0.1
+    <Directory "{www_root}">
+        Options Indexes FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+    Alias /__adminer "{adminer_dir}"
+    <Directory "{adminer_dir}">
+        Options Indexes FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+{localhost_fcgi_block}
+</VirtualHost>
+{localhost_ssl_block}
 
 IncludeOptional "{sites_glob}"
 "#,
@@ -1249,6 +1475,33 @@ fn kill_process_tree(pid: u32) {
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
+}
+
+fn kill_listening_process_if_image(port: u16, expected_image: &str) {
+    for _ in 0..2 {
+        let pids = ServiceManager::find_listening_pids_on_port(port);
+        let mut killed_any = false;
+        for pid in pids {
+            if image_name_for_pid(pid)
+                .map(|img| img.eq_ignore_ascii_case(expected_image))
+                .unwrap_or(false)
+            {
+                kill_process_tree(pid);
+                killed_any = true;
+            }
+        }
+        if !killed_any {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(80));
+    }
+}
+
+fn wait_for_port_free(port: u16, timeout_ms: u64) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    while !ServiceManager::is_port_free(port) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 fn image_name_for_pid(pid: u32) -> Option<String> {
@@ -1610,6 +1863,23 @@ pub fn validate_db_name(raw: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
+pub fn validate_deletable_db_name(engine: &str, raw: &str) -> Result<String> {
+    let safe_name = validate_db_name(raw)?;
+    let lower = safe_name.to_ascii_lowercase();
+    let blocked = match engine {
+        "mysql" => matches!(
+            lower.as_str(),
+            "information_schema" | "mysql" | "performance_schema" | "sys"
+        ),
+        "postgres" => matches!(lower.as_str(), "postgres" | "template0" | "template1"),
+        _ => false,
+    };
+    if blocked {
+        return Err(anyhow!("Cannot delete system database '{safe_name}'."));
+    }
+    Ok(safe_name)
+}
+
 fn find_mysql_client_exe(config: &AppConfig, inventory: &Inventory) -> Result<PathBuf> {
     let bin = get_active_binary(inventory, config, "mysql")
         .ok_or_else(|| anyhow!("No MariaDB / MySQL binary is configured."))?;
@@ -1691,6 +1961,30 @@ pub fn create_mysql_database(
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(anyhow!("Failed to create database '{safe_name}': {stderr}"));
+    }
+
+    list_mysql_databases(config, inventory)
+}
+
+pub fn delete_mysql_database(
+    name: &str,
+    config: &AppConfig,
+    inventory: &Inventory,
+) -> Result<Vec<String>> {
+    let safe_name = validate_deletable_db_name("mysql", name)?;
+    let client = find_mysql_client_exe(config, inventory)?;
+    let port_str = config.ports.mysql.to_string();
+    let sql = format!("DROP DATABASE IF EXISTS `{safe_name}`;");
+
+    let out = Command::new(&client)
+        .args(["-u", "root", "-P", &port_str, "--protocol=TCP", "-e", &sql])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .with_context(|| format!("Failed to execute {}", client.display()))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(anyhow!("Failed to delete database '{safe_name}': {stderr}"));
     }
 
     list_mysql_databases(config, inventory)
@@ -1788,6 +2082,60 @@ pub fn create_postgres_database(
     list_postgres_databases(config, inventory)
 }
 
+pub fn delete_postgres_database(
+    name: &str,
+    config: &AppConfig,
+    inventory: &Inventory,
+) -> Result<Vec<String>> {
+    let safe_name = validate_deletable_db_name("postgres", name)?;
+    let psql = find_postgres_psql_exe(config, inventory)?;
+    let port_str = config.ports.postgres.to_string();
+
+    let terminate_sql = format!(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{safe_name}' AND pid <> pg_backend_pid();"
+    );
+    let _ = Command::new(&psql)
+        .args([
+            "-h",
+            "127.0.0.1",
+            "-p",
+            &port_str,
+            "-U",
+            "postgres",
+            "-d",
+            "postgres",
+            "-c",
+            &terminate_sql,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+
+    let drop_sql = format!("DROP DATABASE IF EXISTS \"{safe_name}\";");
+    let out = Command::new(&psql)
+        .args([
+            "-h",
+            "127.0.0.1",
+            "-p",
+            &port_str,
+            "-U",
+            "postgres",
+            "-d",
+            "postgres",
+            "-c",
+            &drop_sql,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .with_context(|| format!("Failed to execute {}", psql.display()))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(anyhow!("Failed to delete database '{safe_name}': {stderr}"));
+    }
+
+    list_postgres_databases(config, inventory)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1802,6 +2150,26 @@ mod tests {
         assert!(validate_db_name("bad-hyphen").is_err());
         assert!(validate_db_name("bad; DROP TABLE users").is_err());
         assert!(validate_db_name("quote`db").is_err());
+    }
+
+    #[test]
+    fn validate_deletable_db_name_blocks_system_schemas() {
+        assert_eq!(
+            validate_deletable_db_name("mysql", "  demo_db ").unwrap(),
+            "demo_db"
+        );
+        assert!(validate_deletable_db_name("mysql", "mysql").is_err());
+        assert!(validate_deletable_db_name("mysql", "information_schema").is_err());
+        assert!(validate_deletable_db_name("mysql", "performance_schema").is_err());
+        assert!(validate_deletable_db_name("mysql", "sys").is_err());
+
+        assert_eq!(
+            validate_deletable_db_name("postgres", "app_db").unwrap(),
+            "app_db"
+        );
+        assert!(validate_deletable_db_name("postgres", "postgres").is_err());
+        assert!(validate_deletable_db_name("postgres", "template0").is_err());
+        assert!(validate_deletable_db_name("postgres", "template1").is_err());
     }
 
     #[test]
@@ -1823,6 +2191,89 @@ mod tests {
         let content = fs::read_to_string(&ini_path).unwrap();
         assert!(content.contains("extension_dir"));
         assert!(content.contains("php-8.2.28/ext"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn apache_main_conf_places_localhost_vhost_before_sites_include() {
+        let base = std::env::temp_dir().join(format!("envstack_apache_conf_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let paths = PortablePaths::from_root(base.clone());
+        paths.ensure_dirs().unwrap();
+
+        let bin = BinaryItem {
+            id: "apache-2.4".into(),
+            kind: "apache".into(),
+            name: "httpd".into(),
+            version: "2.4.62".into(),
+            source: "portable".into(),
+            root_dir: base.join("bin").join("apache").to_string_lossy().to_string(),
+            exe_path: base
+                .join("bin")
+                .join("apache")
+                .join("bin")
+                .join("httpd.exe")
+                .to_string_lossy()
+                .to_string(),
+            bin_dir: base
+                .join("bin")
+                .join("apache")
+                .join("bin")
+                .to_string_lossy()
+                .to_string(),
+            variant: None,
+        };
+        let mut cfg = AppConfig::default();
+        cfg.auto_ssl = true;
+        let inv = Inventory {
+            binaries: std::collections::BTreeMap::new(),
+            active_versions: HashMap::new(),
+            detected_db_clients: Vec::new(),
+        };
+
+        let conf_path = write_apache_main_conf(&bin, &paths, &cfg, &inv).unwrap();
+        let rendered = fs::read_to_string(&conf_path).unwrap();
+
+        let http_pos = rendered.find("<VirtualHost *:80>").unwrap();
+        let https_pos = rendered.find("<VirtualHost *:443>").unwrap();
+        let inc_pos = rendered.find("IncludeOptional").unwrap();
+
+        assert!(http_pos < inc_pos);
+        assert!(https_pos < inc_pos);
+        assert!(rendered.contains("ServerName localhost"));
+        assert!(rendered.contains("ServerAlias 127.0.0.1"));
+        assert!(rendered.contains("Alias /__adminer"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn write_nginx_main_conf_uses_single_worker_on_windows() {
+        let base = std::env::temp_dir().join(format!("envstack_nginx_conf_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let paths = PortablePaths::from_root(base.clone());
+        paths.ensure_dirs().unwrap();
+        let nginx_dir = base.join("bin").join("nginx");
+        fs::create_dir_all(nginx_dir.join("conf")).unwrap();
+        fs::write(nginx_dir.join("conf").join("mime.types"), b"types {}").unwrap();
+
+        let bin = BinaryItem {
+            id: "nginx".to_string(),
+            kind: "nginx".to_string(),
+            name: "nginx".to_string(),
+            version: "1.30.0".to_string(),
+            source: "portable".to_string(),
+            root_dir: nginx_dir.to_string_lossy().to_string(),
+            exe_path: nginx_dir.join("nginx.exe").to_string_lossy().to_string(),
+            bin_dir: nginx_dir.to_string_lossy().to_string(),
+            variant: None,
+        };
+        let cfg = AppConfig::default();
+
+        let conf_path = write_nginx_main_conf(&bin, &paths, &cfg).unwrap();
+        let rendered = fs::read_to_string(&conf_path).unwrap();
+        assert!(rendered.contains("worker_processes  1;"));
 
         let _ = fs::remove_dir_all(&base);
     }

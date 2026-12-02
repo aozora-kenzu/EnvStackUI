@@ -6,7 +6,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use tar::Archive;
 use tauri::{AppHandle, Emitter};
@@ -19,7 +19,7 @@ pub struct OnlineVersionItem {
     pub version: String,
     pub variant: Option<String>,
     pub url: String,
-    /// "zip" | "tar.gz" | "phar" | "php-single"
+    /// "zip" | "tar.gz" | "phar" | "php-single" | "7z-sfx"
     pub archive_type: String,
     pub target_folder: String,
     pub source_label: String,
@@ -706,6 +706,17 @@ pub async fn fetch_online_versions(kind: &str) -> Result<Vec<OnlineVersionItem>>
                 .await?;
             parse_redis_releases(rels)
         }
+        "git" => {
+            let rels: Vec<GhRelease> = client
+                .get("https://api.github.com/repos/git-for-windows/git/releases?per_page=10")
+                .header("User-Agent", ua)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            parse_git_releases(rels)
+        }
         "mailpit" => {
             let rels: Vec<GhRelease> = client
                 .get("https://api.github.com/repos/axllent/mailpit/releases?per_page=8")
@@ -1078,6 +1089,205 @@ pub fn extract_targz_flattened(archive_path: &Path, dest_dir: &Path) -> Result<(
     Ok(())
 }
 
+const SEVENZ_SIGNATURE: [u8; 6] = [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C];
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn find_7z_payload_offset(file: &mut File) -> Result<u64> {
+    const MAX_SFX_STUB_SCAN: usize = 4 * 1024 * 1024;
+    file.seek(SeekFrom::Start(0))?;
+    let mut prefix = Vec::with_capacity(64 * 1024);
+    file.take(MAX_SFX_STUB_SCAN as u64)
+        .read_to_end(&mut prefix)?;
+
+    if prefix.starts_with(&SEVENZ_SIGNATURE) {
+        return Ok(0);
+    }
+
+    const END_MARKER: &[u8] = b";!@InstallEnd@!";
+    if let Some(marker_pos) = find_bytes(&prefix, END_MARKER) {
+        let search_from = marker_pos + END_MARKER.len();
+        if let Some(rel) = find_bytes(&prefix[search_from..], &SEVENZ_SIGNATURE) {
+            return Ok((search_from + rel) as u64);
+        }
+    }
+
+    for pos in 0..prefix.len().saturating_sub(8) {
+        if prefix[pos..pos + 6] == SEVENZ_SIGNATURE
+            && prefix[pos + 6] == 0x00
+            && (2..=6).contains(&prefix[pos + 7])
+        {
+            return Ok(pos as u64);
+        }
+    }
+
+    Err(anyhow!("Could not locate embedded 7z archive header"))
+}
+
+struct OffsetReader<R> {
+    inner: R,
+    base: u64,
+    len: u64,
+    pos: u64,
+}
+
+impl<R: Seek> OffsetReader<R> {
+    fn new(mut inner: R, base: u64) -> std::io::Result<Self> {
+        let total = inner.seek(SeekFrom::End(0))?;
+        if base > total {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Archive offset exceeds file length",
+            ));
+        }
+        inner.seek(SeekFrom::Start(base))?;
+        Ok(Self {
+            inner,
+            base,
+            len: total - base,
+            pos: 0,
+        })
+    }
+}
+
+impl<R: Read> Read for OffsetReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl<R: Seek> Seek for OffsetReader<R> {
+    fn seek(&mut self, style: SeekFrom) -> std::io::Result<u64> {
+        let next: i128 = match style {
+            SeekFrom::Start(offset) => offset as i128,
+            SeekFrom::Current(delta) => self.pos as i128 + delta as i128,
+            SeekFrom::End(delta) => self.len as i128 + delta as i128,
+        };
+        if next < 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Negative seek position",
+            ));
+        }
+        let target = next as u64;
+        let abs = self.base.saturating_add(target);
+        self.inner.seek(SeekFrom::Start(abs))?;
+        self.pos = target;
+        Ok(self.pos)
+    }
+}
+
+fn extract_7z_inner(archive_path: &Path, dest_dir: &Path) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+
+    let mut file = File::open(archive_path)
+        .with_context(|| format!("Failed to open archive {}", archive_path.display()))?;
+    let offset = find_7z_payload_offset(&mut file)?;
+    let reader = std::io::BufReader::new(OffsetReader::new(file, offset)?);
+
+    let mut archive_reader =
+        sevenz_rust2::ArchiveReader::new(reader, sevenz_rust2::Password::empty())
+            .with_context(|| format!("Failed to parse 7z archive {}", archive_path.display()))?;
+
+    let mut top_subdirs = HashSet::new();
+    let mut nested_file_count = 0usize;
+    let mut root_files = Vec::new();
+    for entry in &archive_reader.archive().files {
+        if let Some(clean) = sanitize_relative_path(Path::new(entry.name())) {
+            let comps: Vec<_> = clean.components().collect();
+            if let Some(Component::Normal(first)) = comps.first() {
+                let first_name = first.to_string_lossy().to_string();
+                if comps.len() >= 2 {
+                    top_subdirs.insert(first_name);
+                    if !entry.is_directory() {
+                        nested_file_count += 1;
+                    }
+                } else if entry.is_directory() {
+                    top_subdirs.insert(first_name);
+                } else {
+                    root_files.push(first_name);
+                }
+            }
+        }
+    }
+    let single_top = resolve_single_top_wrapper(top_subdirs, nested_file_count, &root_files);
+
+    fs::create_dir_all(dest_dir)?;
+
+    archive_reader
+        .for_each_entries(|entry, sub_reader| {
+            let Some(clean) = sanitize_relative_path(Path::new(entry.name())) else {
+                return Ok(true);
+            };
+            let rel_path = if let Some(top) = &single_top {
+                let Ok(stripped) = clean.strip_prefix(top) else {
+                    return Ok(true);
+                };
+                stripped.to_path_buf()
+            } else {
+                clean
+            };
+
+            if rel_path.as_os_str().is_empty() {
+                return Ok(true);
+            }
+
+            let out_path = dest_dir.join(&rel_path);
+            if entry.is_directory() {
+                fs::create_dir_all(&out_path)?;
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut outfile = File::create(&out_path)?;
+                std::io::copy(sub_reader, &mut outfile)?;
+            }
+            Ok(true)
+        })
+        .with_context(|| format!("Failed to extract 7z entries from {}", archive_path.display()))?;
+
+    let post_install = dest_dir.join("post-install.bat");
+    let git_bash = dest_dir.join("git-bash.exe");
+    if post_install.is_file() && git_bash.is_file() {
+        let _ = std::process::Command::new(&git_bash)
+            .args([
+                "--needs-console",
+                "--hide",
+                "--no-cd",
+                "--command=post-install.bat",
+            ])
+            .current_dir(dest_dir)
+            .creation_flags(crate::portable::CREATE_NO_WINDOW)
+            .status();
+    }
+
+    let is_empty = fs::read_dir(dest_dir)?.next().is_none();
+    if is_empty {
+        return Err(anyhow!(
+            "7z archive produced no files in {}",
+            dest_dir.display()
+        ));
+    }
+
+    Ok(())
+}
+
+pub fn extract_7z_sfx(archive_path: &Path, dest_dir: &Path) -> Result<()> {
+    if dest_dir.exists() {
+        let _ = fs::remove_dir_all(dest_dir);
+    }
+
+    let res = extract_7z_inner(archive_path, dest_dir);
+    if res.is_err() {
+        let _ = fs::remove_dir_all(dest_dir);
+    }
+    res
+}
+
 pub async fn install_online_package(
     paths: &PortablePaths,
     item: &OnlineVersionItem,
@@ -1105,6 +1315,7 @@ async fn install_online_inner(
         let index_php = paths.usr_adminer.join("index.php");
         download_to_file(client, &item.url, &index_php, &item.id, app).await?;
         write_adminer_dark_css(&paths.usr_adminer)?;
+        write_adminer_plugins_php(&paths.usr_adminer)?;
         emit_progress(app, &item.id, "done", 100, Some(100), None);
         return Ok(paths.usr_adminer.to_string_lossy().to_string());
     }
@@ -1122,10 +1333,23 @@ async fn install_online_inner(
         return Ok(dest_dir.to_string_lossy().to_string());
     }
 
+    let url_lower = item.url.to_lowercase();
+    let is_7z_sfx = item.archive_type == "7z-sfx"
+        || item.archive_type == "7z"
+        || url_lower.ends_with(".7z.exe")
+        || url_lower.ends_with(".7z");
     let is_targz = item.archive_type == "tar.gz"
-        || item.url.to_lowercase().ends_with(".tar.gz")
-        || item.url.to_lowercase().ends_with(".tgz");
-    let ext = if is_targz { "tar.gz" } else { "zip" };
+        || url_lower.ends_with(".tar.gz")
+        || url_lower.ends_with(".tgz");
+    let ext = if url_lower.ends_with(".7z.exe") || item.archive_type == "7z-sfx" {
+        "7z.exe"
+    } else if is_7z_sfx {
+        "7z"
+    } else if is_targz {
+        "tar.gz"
+    } else {
+        "zip"
+    };
     let tmp_archive = paths.tmp.join(format!("{}.{ext}", sanitize_folder_name(&item.id)));
 
     download_to_file(client, &item.url, &tmp_archive, &item.id, app).await?;
@@ -1134,7 +1358,9 @@ async fn install_online_inner(
     let archive_clone = tmp_archive.clone();
     let dest_clone = dest_dir.clone();
     tokio::task::spawn_blocking(move || {
-        if is_targz {
+        if is_7z_sfx {
+            extract_7z_sfx(&archive_clone, &dest_clone)
+        } else if is_targz {
             extract_targz_flattened(&archive_clone, &dest_clone)
         } else {
             extract_zip_flattened(&archive_clone, &dest_clone)
@@ -1194,6 +1420,8 @@ pub async fn install_custom_archive(
         .unwrap_or("custom")
         .trim_end_matches(".tar.gz")
         .trim_end_matches(".tgz")
+        .trim_end_matches(".7z.exe")
+        .trim_end_matches(".7z")
         .trim_end_matches(".zip")
         .trim_end_matches(".phar");
 
@@ -1204,6 +1432,7 @@ pub async fn install_custom_archive(
     });
 
     let lower_src = src_trimmed.to_lowercase();
+    let is_7z_sfx = lower_src.ends_with(".7z.exe") || lower_src.ends_with(".7z");
     let is_targz = lower_src.ends_with(".tar.gz") || lower_src.ends_with(".tgz");
     let is_phar = lower_src.ends_with(".phar");
 
@@ -1222,7 +1451,9 @@ pub async fn install_custom_archive(
             let p_clone = local_path.clone();
             let d_clone = dest_dir.clone();
             tokio::task::spawn_blocking(move || {
-                if is_targz {
+                if is_7z_sfx {
+                    extract_7z_sfx(&p_clone, &d_clone)
+                } else if is_targz {
                     extract_targz_flattened(&p_clone, &d_clone)
                 } else {
                     extract_zip_flattened(&p_clone, &d_clone)
@@ -1241,7 +1472,9 @@ pub async fn install_custom_archive(
         version: target_folder.clone(),
         variant: Some("Custom".into()),
         url: src_trimmed.to_string(),
-        archive_type: if is_targz {
+        archive_type: if is_7z_sfx {
+            "7z-sfx".into()
+        } else if is_targz {
             "tar.gz".into()
         } else if is_phar {
             "phar".into()
@@ -1260,27 +1493,835 @@ pub async fn install_custom_archive(
     install_online_package(paths, &item, app).await
 }
 
-pub fn write_adminer_dark_css(adminer_dir: &Path) -> Result<()> {
-    let css = r#"/* EnvStackUI Dark Theme for Adminer */
-body { background: #21252b; color: #dce0e5; font-family: 'Inter', 'Segoe UI', sans-serif; }
-a, a:visited { color: #74ade8; }
-#menu { background: #1c2026; border-right: 1px solid #3b414d; }
-#menu h1 { background: #282c33; border-bottom: 1px solid #3b414d; color: #dce0e5; }
-#content { background: #21252b; }
-table { border-color: #3b414d; }
-th, thead td { background: #282c33; color: #dce0e5; border-color: #3b414d; }
-td { border-color: #2f343e; }
-.odd td { background: #242830; }
-input, select, textarea { background: #282c33; color: #dce0e5; border: 1px solid #3b414d; border-radius: 4px; padding: 4px 6px; }
-input[type=submit], button { background: #74ade8; color: #1a1d23; border: none; font-weight: 600; cursor: pointer; }
-.message { background: #263329; border: 1px solid #a1c181; color: #a1c181; }
-.error { background: #382528; border: 1px solid #d07277; color: #d07277; }
-"#;
+pub const ADMINER_THEME_VERSION: &str = "EnvStackUI-Adminer-Theme-v4";
+pub const ADMINER_PLUGINS_VERSION: &str = "EnvStackUI-Adminer-Plugins-v1";
+
+const ADMINER_FONT_IOSKELEY_REG: &[u8] =
+    include_bytes!("assets/fonts/IoskeleyMono-Regular.woff2");
+const ADMINER_FONT_IOSKELEY_SEMI: &[u8] =
+    include_bytes!("assets/fonts/IoskeleyMono-SemiBold.woff2");
+const ADMINER_FONT_UBUNTU_SANS: &[u8] =
+    include_bytes!("assets/fonts/ubuntu-sans-latin-wght-normal.woff2");
+
+fn normalize_adminer_mode(theme: &str) -> &'static str {
+    if theme.trim().ends_with("light") {
+        "light"
+    } else {
+        "dark"
+    }
+}
+
+fn normalize_ui_font_key(key: &str) -> &'static str {
+    match key.trim() {
+        "ubuntu-sans" => "ubuntu-sans",
+        "inter" => "inter",
+        "ioskeley-mono" => "ioskeley-mono",
+        _ => "system",
+    }
+}
+
+fn normalize_mono_font_key(key: &str) -> &'static str {
+    match key.trim() {
+        "cascadia" => "cascadia",
+        "jetbrains" => "jetbrains",
+        "consolas" => "consolas",
+        _ => "ioskeley-mono",
+    }
+}
+
+fn normalize_font_size_key(key: &str) -> &'static str {
+    match key.trim() {
+        "compact" => "compact",
+        "comfortable" => "comfortable",
+        _ => "default",
+    }
+}
+
+fn adminer_theme_header(mode: &str, ui_font: &str, mono_font: &str, font_size: &str) -> String {
+    format!("/* {ADMINER_THEME_VERSION}: {mode}|{ui_font}|{mono_font}|{font_size} */")
+}
+
+pub fn write_adminer_fonts(adminer_dir: &Path) -> Result<()> {
+    let fonts_dir = adminer_dir.join("fonts");
+    fs::create_dir_all(&fonts_dir)?;
+    for (name, bytes) in [
+        ("IoskeleyMono-Regular.woff2", ADMINER_FONT_IOSKELEY_REG),
+        ("IoskeleyMono-SemiBold.woff2", ADMINER_FONT_IOSKELEY_SEMI),
+        (
+            "ubuntu-sans-latin-wght-normal.woff2",
+            ADMINER_FONT_UBUNTU_SANS,
+        ),
+    ] {
+        let dest = fonts_dir.join(name);
+        let unchanged = fs::metadata(&dest)
+            .map(|m| m.len() == bytes.len() as u64)
+            .unwrap_or(false);
+        if !unchanged {
+            fs::write(&dest, bytes)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn write_adminer_theme_css(
+    adminer_dir: &Path,
+    theme: &str,
+    ui_font: &str,
+    mono_font: &str,
+    font_size: &str,
+) -> Result<()> {
+    write_adminer_fonts(adminer_dir)?;
+
+    let mode = normalize_adminer_mode(theme);
+    let ui_key = normalize_ui_font_key(ui_font);
+    let mono_key = normalize_mono_font_key(mono_font);
+    let size_key = normalize_font_size_key(font_size);
+
+    let ui_stack = match ui_key {
+        "ubuntu-sans" => "'Ubuntu Sans Variable', 'Segoe UI', system-ui, sans-serif",
+        "inter" => "'Inter', 'Segoe UI', system-ui, sans-serif",
+        "ioskeley-mono" => "'IoskeleyMono', 'Cascadia Code', Consolas, monospace",
+        _ => "'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif",
+    };
+
+    let mono_stack = match mono_key {
+        "cascadia" => "'Cascadia Code', 'Cascadia Mono', Consolas, monospace",
+        "jetbrains" => "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
+        "consolas" => "Consolas, 'Courier New', monospace",
+        _ => "'IoskeleyMono', 'Cascadia Code', Consolas, monospace",
+    };
+
+    let base_px = match size_key {
+        "compact" => "12px",
+        "comfortable" => "14px",
+        _ => "13px",
+    };
+
+    let vars = if mode == "light" {
+        r#":root {
+  color-scheme: light;
+  --bg: #fafafa;
+  --surface: #ffffff;
+  --surface-2: #f3f4f6;
+  --surface-bar: rgba(255, 255, 255, 0.88);
+  --row-alt: #fafbfc;
+  --hover: #eff4fc;
+  --checked: #e4edfb;
+  --border: #e4e7ec;
+  --border-subtle: #eef0f4;
+  --text: #111827;
+  --text-muted: #525d70;
+  --text-dim: #7b8494;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.10);
+  --btn-text: #ffffff;
+  --green: #16a34a;
+  --green-bg: #f0fdf4;
+  --red: #dc2626;
+  --red-bg: #fef2f2;
+  --amber: #b45309;
+  --amber-bg: #fffbeb;
+}"#
+    } else {
+        r#":root {
+  color-scheme: dark;
+  --bg: #0e1116;
+  --surface: #141821;
+  --surface-2: #1b212d;
+  --surface-bar: rgba(14, 17, 22, 0.88);
+  --row-alt: #11151d;
+  --hover: #1e2636;
+  --checked: #1b2a44;
+  --border: #242b3a;
+  --border-subtle: #1c222e;
+  --text: #e6ebf2;
+  --text-muted: #8f9bb0;
+  --text-dim: #636f85;
+  --accent: #4c8dff;
+  --accent-hover: #6aa2ff;
+  --accent-soft: rgba(76, 141, 255, 0.14);
+  --btn-text: #ffffff;
+  --green: #69c383;
+  --green-bg: rgba(105, 195, 131, 0.10);
+  --red: #ef6b73;
+  --red-bg: rgba(239, 107, 115, 0.10);
+  --amber: #e2b86b;
+  --amber-bg: rgba(226, 184, 107, 0.10);
+}"#
+    };
+
+    let header = adminer_theme_header(mode, ui_key, mono_key, size_key);
+    let css = format!(
+        r#"{header}
+@font-face {{
+  font-family: 'Ubuntu Sans Variable';
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url('fonts/ubuntu-sans-latin-wght-normal.woff2') format('woff2-variations');
+}}
+@font-face {{
+  font-family: 'IoskeleyMono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  size-adjust: 103%;
+  src: url('fonts/IoskeleyMono-Regular.woff2') format('woff2');
+}}
+@font-face {{
+  font-family: 'IoskeleyMono';
+  font-style: normal;
+  font-weight: 500 700;
+  font-display: swap;
+  size-adjust: 103%;
+  src: url('fonts/IoskeleyMono-SemiBold.woff2') format('woff2');
+}}
+
+{vars}
+:root {{
+  --font-ui: {ui_stack};
+  --font-mono: {mono_stack};
+  --font-size: {base_px};
+  --sidebar-w: 248px;
+  --topbar-h: 46px;
+}}
+
+* {{ box-sizing: border-box; }}
+
+html, body {{
+  background: var(--bg) !important;
+  color: var(--text) !important;
+  font-family: var(--font-ui) !important;
+  font-size: var(--font-size) !important;
+  line-height: 1.5 !important;
+  letter-spacing: -0.005em;
+  -webkit-font-smoothing: antialiased;
+  margin: 0;
+}}
+
+a, a:link, a:visited {{
+  color: var(--accent) !important;
+  text-decoration: none;
+  transition: color 120ms ease;
+}}
+a:hover {{
+  color: var(--accent-hover) !important;
+  text-decoration: none;
+}}
+a.active, .active {{
+  color: var(--text) !important;
+  font-weight: 600 !important;
+}}
+
+/* Sidebar (#menu) */
+#menu {{
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border-right: 1px solid var(--border) !important;
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  bottom: 0 !important;
+  width: var(--sidebar-w) !important;
+  margin: 0 !important;
+  padding: 0 0 24px 0 !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  z-index: 25;
+}}
+#menu h1 {{
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border-bottom: 1px solid var(--border) !important;
+  height: var(--topbar-h) !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px;
+  font-size: 13.5px !important;
+  font-weight: 650 !important;
+  letter-spacing: -0.02em;
+  margin: 0 !important;
+  padding: 0 14px !important;
+}}
+#menu h1 a {{
+  color: var(--text) !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}}
+#menu h1 .version {{
+  color: var(--text-dim) !important;
+  font-family: var(--font-mono) !important;
+  font-size: 11px !important;
+  font-weight: 500 !important;
+  margin-left: auto;
+}}
+#menu p, #lang, #dbs, #logins {{
+  background: transparent !important;
+  border-bottom: 1px solid var(--border-subtle) !important;
+  color: var(--text-muted) !important;
+  margin: 0 !important;
+  padding: 10px 14px !important;
+  font-size: 12px !important;
+  box-sizing: border-box !important;
+}}
+#lang {{
+  position: static !important;
+  top: auto !important;
+  left: auto !important;
+  right: auto !important;
+  width: 100% !important;
+  line-height: 1.4 !important;
+}}
+#lang select, #dbs select {{
+  width: 100%;
+  margin-top: 4px;
+}}
+#logins {{
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}}
+#logins a {{
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px !important;
+  padding: 2px 4px;
+  border-radius: 4px;
+}}
+#logins a:hover {{
+  background: var(--hover) !important;
+}}
+#menu p.links {{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}}
+#menu p.links a {{
+  background: var(--surface-2) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 5px;
+  padding: 3px 8px;
+  font-size: 11.5px !important;
+  color: var(--text-muted) !important;
+}}
+#menu p.links a:hover {{
+  border-color: var(--accent) !important;
+  color: var(--text) !important;
+}}
+#tables {{
+  background: transparent !important;
+  margin: 8px 0 !important;
+  padding: 0 8px !important;
+  list-style: none !important;
+}}
+#tables li {{
+  background: transparent !important;
+  border: 0 !important;
+  margin: 2px 0 !important;
+  padding: 2px 6px !important;
+  border-radius: 6px;
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px;
+  min-width: 0;
+  transition: background-color 110ms ease;
+}}
+#tables li:hover {{
+  background: var(--hover) !important;
+}}
+#tables li a {{
+  background: transparent !important;
+  color: var(--text-muted) !important;
+  border-radius: 4px;
+  padding: 2px 4px !important;
+  font-family: var(--font-mono) !important;
+  font-size: 12px !important;
+}}
+#tables li a.select {{
+  color: var(--text-dim) !important;
+  background: var(--surface-2) !important;
+  border: 1px solid var(--border-subtle) !important;
+  font-size: 10.5px !important;
+  padding: 1px 6px !important;
+  flex-shrink: 0;
+}}
+#tables li a.select:hover {{
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+}}
+#tables li a.structure {{
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text) !important;
+}}
+#tables li a.active {{
+  background: var(--accent-soft) !important;
+  color: var(--accent) !important;
+  font-weight: 600 !important;
+}}
+
+/* Top Bar (#breadcrumb + Search Ctrl+K + .logout) */
+#breadcrumb {{
+  background: var(--surface-bar) !important;
+  backdrop-filter: blur(8px);
+  color: var(--text-muted) !important;
+  border-bottom: 1px solid var(--border) !important;
+  position: fixed !important;
+  top: 0 !important;
+  left: var(--sidebar-w) !important;
+  right: 0 !important;
+  height: var(--topbar-h) !important;
+  margin: 0 !important;
+  padding: 0 154px 0 24px !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  z-index: 20;
+}}
+#breadcrumb a {{
+  background: transparent !important;
+  color: var(--text-muted) !important;
+  font-weight: 500;
+}}
+#breadcrumb a:hover {{
+  color: var(--accent) !important;
+}}
+#breadcrumb input[type="search"],
+#breadcrumb input[type="text"],
+#breadcrumb input {{
+  background: var(--surface-2) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 6px !important;
+  height: 28px !important;
+  padding: 0 10px !important;
+  font-size: 12px !important;
+  min-width: 170px;
+}}
+.logout {{
+  background: transparent !important;
+  border: 0 !important;
+  position: fixed !important;
+  top: 0 !important;
+  right: 20px !important;
+  height: var(--topbar-h) !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px;
+  margin: 0 !important;
+  padding: 0 !important;
+  z-index: 30;
+}}
+.logout input {{
+  background: var(--surface-2) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 6px !important;
+  height: 28px !important;
+  padding: 0 12px !important;
+  font-weight: 500 !important;
+}}
+.logout input:hover {{
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+}}
+
+/* Main Content */
+#content {{
+  background: var(--bg) !important;
+  color: var(--text) !important;
+  margin: var(--topbar-h) 0 0 var(--sidebar-w) !important;
+  padding: 24px 28px 76px 28px !important;
+  min-height: calc(100vh - var(--topbar-h));
+}}
+h1, h2, h3 {{
+  background: transparent !important;
+  color: var(--text) !important;
+  letter-spacing: -0.025em;
+}}
+h2 {{
+  background: transparent !important;
+  color: var(--text) !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--border) !important;
+  border-radius: 0 !important;
+  font-size: 20px !important;
+  font-weight: 650 !important;
+  margin: 0 0 16px 0 !important;
+  padding: 0 0 12px 0 !important;
+}}
+h3 {{
+  font-size: 13.5px !important;
+  font-weight: 600 !important;
+  color: var(--text) !important;
+  margin: 20px 0 8px 0 !important;
+}}
+
+/* Login card centering */
+#content > form:has(input[name="auth[password]"]) {{
+  max-width: 520px;
+  margin: 36px auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 22px 24px;
+}}
+#content > form:has(input[name="auth[password]"]) table {{
+  width: 100%;
+  border: 0 !important;
+  margin: 0 0 14px 0 !important;
+}}
+#content > form:has(input[name="auth[password]"]) th,
+#content > form:has(input[name="auth[password]"]) td {{
+  border: 0 !important;
+  background: transparent !important;
+  padding: 6px 4px !important;
+}}
+#content > form:has(input[name="auth[password]"]) th {{
+  width: 108px;
+  font-weight: 500;
+  color: var(--text-muted) !important;
+  vertical-align: middle;
+}}
+#content > form:has(input[name="auth[password]"]) input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]),
+#content > form:has(input[name="auth[password]"]) select {{
+  width: 100%;
+  box-sizing: border-box;
+}}
+#content > form:has(input[name="auth[password]"]) > p {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 14px 0 0 0;
+}}
+#content > form:has(input[name="auth[password]"]) > p label {{
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}}
+#content > form:has(input[name="auth[password]"]) > p input[type="submit"] {{
+  width: auto !important;
+  min-width: 108px;
+  padding: 7px 18px !important;
+  background: var(--accent) !important;
+  color: var(--btn-text) !important;
+  border-color: var(--accent) !important;
+  font-weight: 600 !important;
+}}
+#content > form:has(input[name="auth[password]"]) > p input[type="submit"]:hover {{
+  background: var(--accent-hover) !important;
+  border-color: var(--accent-hover) !important;
+  color: var(--btn-text) !important;
+}}
+
+/* Ctrl+K jump popup */
+#jump-list {{
+  background: var(--surface) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 8px !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  color: var(--text) !important;
+}}
+#jump-list a {{
+  color: var(--text) !important;
+}}
+#jump-list a:hover, #jump-list .active {{
+  background: var(--accent-soft) !important;
+  color: var(--accent) !important;
+}}
+
+/* Navigation pills & tabs */
+p.links, .links, .pages, .tabs {{
+  background: transparent !important;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 14px 0;
+}}
+.links a, .pages a {{
+  background: var(--surface) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--text-muted) !important;
+  margin: 0 !important;
+}}
+.links a:hover, .pages a:hover {{
+  border-color: var(--accent) !important;
+  color: var(--text) !important;
+}}
+
+/* Minimalist Editorial Tables */
+table {{
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 8px !important;
+  border-collapse: separate !important;
+  border-spacing: 0 !important;
+  overflow: hidden;
+  margin: 12px 0 !important;
+}}
+th, thead th, thead td {{
+  background: var(--surface-2) !important;
+  color: var(--text-muted) !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--border) !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  padding: 8px 11px !important;
+  text-align: left;
+  white-space: nowrap;
+}}
+td, tbody th, tbody td {{
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--border-subtle) !important;
+  padding: 7px 11px !important;
+  font-size: 12.5px !important;
+}}
+td.number, th.number, .number, td[align="right"] {{
+  font-family: var(--font-mono) !important;
+  font-variant-numeric: tabular-nums !important;
+}}
+tbody tr:last-child td, tbody tr:last-child th {{
+  border-bottom: 0 !important;
+}}
+.odd td, .odd th {{
+  background: var(--row-alt) !important;
+}}
+tbody tr:hover td, tbody tr:hover th {{
+  background: var(--hover) !important;
+}}
+.checked td, .checked th,
+.js .checkable .checked td, .js .checkable .checked th {{
+  background: var(--checked) !important;
+}}
+tfoot th, tfoot td {{
+  background: var(--surface-2) !important;
+  color: var(--text-muted) !important;
+  border-top: 1px solid var(--border) !important;
+  border-bottom: 0 !important;
+  font-weight: 600 !important;
+  font-family: var(--font-mono) !important;
+}}
+
+/* Sticky Frosted Footer Bar */
+.footer {{
+  background: transparent !important;
+  border: 0 !important;
+}}
+.footer > div {{
+  background: var(--surface-bar) !important;
+  background-image: none !important;
+  backdrop-filter: blur(10px);
+  color: var(--text) !important;
+  border-top: 1px solid var(--border) !important;
+  left: var(--sidebar-w) !important;
+  right: 0 !important;
+  padding: 10px 28px !important;
+  box-shadow: none !important;
+}}
+
+/* Fieldsets & Forms */
+fieldset {{
+  background: var(--surface) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 8px !important;
+  padding: 10px 14px 12px 14px !important;
+  margin: 6px 10px 10px 0 !important;
+}}
+legend {{
+  background: var(--surface-2) !important;
+  color: var(--text-muted) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 5px !important;
+  padding: 2px 9px !important;
+  font-size: 11px !important;
+  font-weight: 500;
+}}
+input, select, textarea {{
+  background: var(--bg) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 6px !important;
+  padding: 5px 9px !important;
+  font-family: var(--font-ui) !important;
+  font-size: 12.5px !important;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}}
+textarea, pre, code, .sqlarea, .jush {{
+  font-family: var(--font-mono) !important;
+}}
+input:focus, select:focus, textarea:focus {{
+  outline: none !important;
+  border-color: var(--accent) !important;
+}}
+input[type="checkbox"], input[type="radio"] {{
+  accent-color: var(--accent);
+  padding: 0 !important;
+}}
+input[type="submit"], button {{
+  background: var(--surface-2) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 6px !important;
+  padding: 5px 12px !important;
+  font-weight: 500 !important;
+  cursor: pointer !important;
+}}
+input[type="submit"]:hover, button:hover {{
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+}}
+input[type="submit"].default,
+input[name="drop"],
+#content form p > input[type="submit"]:first-of-type,
+fieldset input[type="submit"] {{
+  background: var(--accent) !important;
+  color: var(--btn-text) !important;
+  border-color: var(--accent) !important;
+  font-weight: 600 !important;
+}}
+input[type="submit"].default:hover,
+fieldset input[type="submit"]:hover {{
+  background: var(--accent-hover) !important;
+  border-color: var(--accent-hover) !important;
+  color: var(--btn-text) !important;
+}}
+
+/* Alerts & Code */
+.message {{
+  background: var(--green-bg) !important;
+  border: 1px solid var(--green) !important;
+  color: var(--green) !important;
+  border-radius: 8px !important;
+  padding: 10px 14px !important;
+}}
+.error {{
+  background: var(--red-bg) !important;
+  border: 1px solid var(--red) !important;
+  color: var(--red) !important;
+  border-radius: 8px !important;
+  padding: 10px 14px !important;
+}}
+.warning {{
+  background: var(--amber-bg) !important;
+  border: 1px solid var(--amber) !important;
+  color: var(--amber) !important;
+  border-radius: 8px !important;
+  padding: 10px 14px !important;
+}}
+pre, code, .sqlarea, .jush {{
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border-color: var(--border) !important;
+  border-radius: 6px;
+}}
+.jush-sql_code, .jush-sql, .jush-op {{ color: var(--text) !important; }}
+.jush-sql_keyword, .jush-kwd {{ color: #c678dd !important; }}
+.jush-quo, .jush-sql_string {{ color: var(--green) !important; }}
+.jush-num {{ color: var(--amber) !important; }}
+.jush-bac {{ color: var(--accent) !important; }}
+
+@media (max-width: 860px) {{
+  #menu {{ position: static !important; width: 100% !important; height: auto !important; border-right: 0 !important; border-bottom: 1px solid var(--border) !important; }}
+  #breadcrumb {{ position: static !important; padding: 8px 16px !important; height: auto !important; flex-wrap: wrap; }}
+  .logout {{ position: static !important; padding: 8px 16px !important; height: auto !important; }}
+  #content {{ margin: 0 !important; padding: 16px !important; }}
+  .footer > div {{ left: 0 !important; padding: 10px 16px !important; }}
+}}
+
+::-webkit-scrollbar {{ width: 8px; height: 8px; }}
+::-webkit-scrollbar-track {{ background: transparent; }}
+::-webkit-scrollbar-thumb {{ background: var(--border); border-radius: 4px; }}
+"#
+    );
     fs::write(adminer_dir.join("adminer.css"), css)?;
     Ok(())
 }
 
-pub async fn ensure_adminer(paths: &PortablePaths, app: Option<&AppHandle>) -> Result<()> {
+pub fn write_adminer_dark_css(adminer_dir: &Path) -> Result<()> {
+    write_adminer_theme_css(adminer_dir, "dark", "system", "ioskeley-mono", "default")
+}
+
+pub fn write_adminer_plugins_php(adminer_dir: &Path) -> Result<()> {
+    let php = format!(
+        r#"<?php
+// {ADMINER_PLUGINS_VERSION}
+// Allow passwordless local development login on loopback (127.0.0.1 / ::1) only.
+
+class EnvStackLocalPasswordless {{
+    public function login(string $login, string $password) {{
+        $remote = $_SERVER['REMOTE_ADDR'] ?? '';
+        if ($remote === '127.0.0.1' || $remote === '::1') {{
+            return true;
+        }}
+        return null;
+    }}
+}}
+
+return [new EnvStackLocalPasswordless()];
+"#
+    );
+    fs::write(adminer_dir.join("adminer-plugins.php"), php)?;
+    Ok(())
+}
+
+pub fn sync_adminer_theme_if_installed(
+    paths: &PortablePaths,
+    config: &crate::portable::AppConfig,
+) -> Result<()> {
+    if !paths.usr_adminer.join("index.php").is_file() {
+        return Ok(());
+    }
+    let mode = normalize_adminer_mode(&config.theme);
+    let ui_font = normalize_ui_font_key(&config.ui_font);
+    let mono_font = normalize_mono_font_key(&config.mono_font);
+    let font_size = normalize_font_size_key(&config.font_size);
+
+    let expected_header = adminer_theme_header(mode, ui_font, mono_font, font_size);
+    let css_path = paths.usr_adminer.join("adminer.css");
+    let up_to_date = fs::read_to_string(&css_path)
+        .map(|s| s.starts_with(&expected_header))
+        .unwrap_or(false);
+    if !up_to_date {
+        write_adminer_theme_css(&paths.usr_adminer, mode, ui_font, mono_font, font_size)?;
+    } else {
+        write_adminer_fonts(&paths.usr_adminer)?;
+    }
+
+    let plugins_path = paths.usr_adminer.join("adminer-plugins.php");
+    let plugins_up_to_date = fs::read_to_string(&plugins_path)
+        .map(|s| s.contains(ADMINER_PLUGINS_VERSION))
+        .unwrap_or(false);
+    if !plugins_up_to_date {
+        write_adminer_plugins_php(&paths.usr_adminer)?;
+    }
+    Ok(())
+}
+
+pub async fn ensure_adminer(
+    paths: &PortablePaths,
+    config: &crate::portable::AppConfig,
+    app: Option<&AppHandle>,
+) -> Result<()> {
     let index = paths.usr_adminer.join("index.php");
     if !index.is_file() {
         let versions = fetch_online_versions("adminer").await?;
@@ -1289,9 +2330,8 @@ pub async fn ensure_adminer(paths: &PortablePaths, app: Option<&AppHandle>) -> R
             .next()
             .ok_or_else(|| anyhow!("No Adminer release available"))?;
         install_online_package(paths, &latest, app).await?;
-    } else if !paths.usr_adminer.join("adminer.css").is_file() {
-        write_adminer_dark_css(&paths.usr_adminer)?;
     }
+    sync_adminer_theme_if_installed(paths, config)?;
     Ok(())
 }
 
@@ -1299,11 +2339,19 @@ pub fn uninstall_package(paths: &PortablePaths, kind: &str, target_folder: &str)
     if kind == "adminer" {
         let idx = paths.usr_adminer.join("index.php");
         let css = paths.usr_adminer.join("adminer.css");
+        let plugins = paths.usr_adminer.join("adminer-plugins.php");
+        let fonts = paths.usr_adminer.join("fonts");
         if idx.is_file() {
             fs::remove_file(&idx)?;
         }
         if css.is_file() {
             let _ = fs::remove_file(&css);
+        }
+        if plugins.is_file() {
+            let _ = fs::remove_file(&plugins);
+        }
+        if fonts.is_dir() {
+            let _ = fs::remove_dir_all(&fonts);
         }
         return Ok(());
     }
@@ -1397,6 +2445,66 @@ fn parse_redis_releases(rels: Vec<GhRelease>) -> Vec<OnlineVersionItem> {
                 tags: vec!["stable".into()],
             });
         }
+    }
+    list
+}
+
+fn parse_git_releases(rels: Vec<GhRelease>) -> Vec<OnlineVersionItem> {
+    let mut seen_versions = HashSet::new();
+    let mut list = Vec::new();
+    for rel in rels {
+        let Some(asset) = rel.assets.into_iter().find(|a| {
+            let n = a.name.to_lowercase();
+            n.starts_with("portablegit-") && n.ends_with("-64-bit.7z.exe")
+        }) else {
+            continue;
+        };
+
+        let ver = {
+            let trimmed_prefix = asset
+                .name
+                .get("PortableGit-".len()..)
+                .filter(|_| asset.name.to_lowercase().starts_with("portablegit-"))
+                .unwrap_or(&asset.name);
+            let stripped = trimmed_prefix
+                .get(
+                    ..trimmed_prefix
+                        .len()
+                        .saturating_sub("-64-bit.7z.exe".len()),
+                )
+                .filter(|_| trimmed_prefix.to_lowercase().ends_with("-64-bit.7z.exe"))
+                .unwrap_or("")
+                .trim();
+
+            if !stripped.is_empty() {
+                stripped.to_string()
+            } else {
+                rel.tag_name
+                    .as_deref()
+                    .unwrap_or("latest")
+                    .trim_start_matches(['v', 'V'])
+                    .to_string()
+            }
+        };
+
+        if !seen_versions.insert(ver.clone()) {
+            continue;
+        }
+
+        list.push(OnlineVersionItem {
+            id: format!("git-{ver}"),
+            kind: "git".into(),
+            name: format!("Git {ver} (PortableGit + Git Bash)"),
+            version: ver.clone(),
+            variant: Some("PortableGit x64 + Git Bash".into()),
+            url: asset.browser_download_url,
+            archive_type: "7z-sfx".into(),
+            target_folder: format!("git-{ver}"),
+            source_label: "git-for-windows/git".into(),
+            size_bytes: asset.size,
+            size_label: asset.size.map(format_bytes),
+            tags: vec!["stable".into()],
+        });
     }
     list
 }
@@ -1692,5 +2800,138 @@ mod tests {
         assert_eq!(redis_items[0].version, "8.10.3");
         assert_eq!(redis_items[0].url, "https://example.com/msys2.zip");
         assert_eq!(redis_items[0].variant.as_deref(), Some("MSYS2 x64"));
+    }
+
+    #[test]
+    fn adminer_theme_css_syncs_dark_and_light_modes() {
+        let base =
+            std::env::temp_dir().join(format!("envstack_adminer_theme_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let paths = PortablePaths::from_root(base.clone());
+        paths.ensure_dirs().unwrap();
+        fs::write(paths.usr_adminer.join("index.php"), b"<?php // adminer").unwrap();
+        fs::write(paths.usr_adminer.join("adminer.css"), b"/* old theme */").unwrap();
+
+        let mut cfg = crate::portable::AppConfig::default();
+        cfg.theme = "dark".into();
+        cfg.ui_font = "ubuntu-sans".into();
+        cfg.mono_font = "ioskeley-mono".into();
+        cfg.font_size = "default".into();
+
+        sync_adminer_theme_if_installed(&paths, &cfg).unwrap();
+        let dark_css = fs::read_to_string(paths.usr_adminer.join("adminer.css")).unwrap();
+        assert!(dark_css.starts_with("/* EnvStackUI-Adminer-Theme-v4: dark|ubuntu-sans|ioskeley-mono|default */"));
+        assert!(dark_css.contains("#breadcrumb"));
+        assert!(dark_css.contains("#lang {\n  position: static !important;"));
+        assert!(dark_css.contains(".footer > div"));
+        assert!(dark_css.contains("#tables li"));
+        assert!(dark_css.contains("Ubuntu Sans Variable"));
+        assert!(dark_css.contains("IoskeleyMono"));
+        assert!(dark_css.contains("color-scheme: dark;"));
+        assert!(paths.usr_adminer.join("fonts").join("IoskeleyMono-Regular.woff2").is_file());
+        assert!(paths.usr_adminer.join("fonts").join("ubuntu-sans-latin-wght-normal.woff2").is_file());
+
+        cfg.theme = "light".into();
+        cfg.ui_font = "ioskeley-mono".into();
+        cfg.font_size = "comfortable".into();
+        sync_adminer_theme_if_installed(&paths, &cfg).unwrap();
+        let light_css = fs::read_to_string(paths.usr_adminer.join("adminer.css")).unwrap();
+        assert!(light_css.starts_with("/* EnvStackUI-Adminer-Theme-v4: light|ioskeley-mono|ioskeley-mono|comfortable */"));
+        assert!(light_css.contains("color-scheme: light;"));
+        assert!(light_css.contains("--font-size: 14px;"));
+
+        let plugins_php =
+            fs::read_to_string(paths.usr_adminer.join("adminer-plugins.php")).unwrap();
+        assert!(plugins_php.contains(ADMINER_PLUGINS_VERSION));
+        assert!(plugins_php.contains("EnvStackLocalPasswordless"));
+        assert!(plugins_php.contains("127.0.0.1"));
+
+        uninstall_package(&paths, "adminer", "adminer").unwrap();
+        assert!(!paths.usr_adminer.join("index.php").exists());
+        assert!(!paths.usr_adminer.join("adminer.css").exists());
+        assert!(!paths.usr_adminer.join("adminer-plugins.php").exists());
+        assert!(!paths.usr_adminer.join("fonts").exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parses_git_for_windows_portable_releases() {
+        let git_json = serde_json::json!([
+            {
+                "tag_name": "v2.56.1.windows.2",
+                "assets": [
+                    {
+                        "name": "MinGit-2.56.1.2-64-bit.zip",
+                        "browser_download_url": "https://example.com/mingit.zip",
+                        "size": 52_686_313
+                    },
+                    {
+                        "name": "PortableGit-2.56.1.2-arm64.7z.exe",
+                        "browser_download_url": "https://example.com/portable-arm64.7z.exe",
+                        "size": 66_947_504
+                    },
+                    {
+                        "name": "PortableGit-2.56.1.2-64-bit.7z.exe",
+                        "browser_download_url": "https://example.com/portable-x64.7z.exe",
+                        "size": 69_576_064
+                    }
+                ]
+            }
+        ]);
+        let rels: Vec<GhRelease> = serde_json::from_value(git_json).unwrap();
+        let items = parse_git_releases(rels);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "git");
+        assert_eq!(items[0].version, "2.56.1.2");
+        assert_eq!(items[0].archive_type, "7z-sfx");
+        assert_eq!(items[0].target_folder, "git-2.56.1.2");
+        assert_eq!(items[0].url, "https://example.com/portable-x64.7z.exe");
+    }
+
+    #[test]
+    fn extracts_7z_sfx_with_stub_prefix() {
+        let base = std::env::temp_dir().join(format!("envstack_7zsfx_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let src_dir = base.join("src_git");
+        fs::create_dir_all(src_dir.join("cmd")).unwrap();
+        fs::write(src_dir.join("git-bash.exe"), b"fake-bash").unwrap();
+        fs::write(src_dir.join("cmd").join("git.exe"), b"fake-git").unwrap();
+
+        let raw_7z = base.join("payload.7z");
+        sevenz_rust2::compress_to_path(&src_dir, &raw_7z).unwrap();
+
+        let sfx_exe = base.join("PortableGit-test-64-bit.7z.exe");
+        let mut sfx_bytes = b"MZ_FAKE_SFX_STUB\x00\x00;!@Install@!UTF-8!\nInstallPath=\"%%S\\\\PortableGit\"\n;!@InstallEnd@!\n".to_vec();
+        sfx_bytes.extend_from_slice(&fs::read(&raw_7z).unwrap());
+        fs::write(&sfx_exe, &sfx_bytes).unwrap();
+
+        let dest_dir = base.join("bin").join("git").join("git-test");
+        extract_7z_sfx(&sfx_exe, &dest_dir).unwrap();
+        assert_eq!(fs::read(dest_dir.join("git-bash.exe")).unwrap(), b"fake-bash");
+        assert_eq!(
+            fs::read(dest_dir.join("cmd").join("git.exe")).unwrap(),
+            b"fake-git"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn extracts_7z_sfx_cleans_up_empty_dest_on_error() {
+        let base = std::env::temp_dir().join(format!("envstack_7zsfx_err_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let bad_file = base.join("broken.7z.exe");
+        fs::write(&bad_file, b"not-a-valid-7z-payload").unwrap();
+
+        let dest_dir = base.join("bin").join("git").join("git-broken");
+        fs::create_dir_all(&dest_dir).unwrap();
+        let res = extract_7z_sfx(&bad_file, &dest_dir);
+        assert!(res.is_err());
+        assert!(!dest_dir.exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

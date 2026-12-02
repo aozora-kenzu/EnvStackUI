@@ -1,16 +1,18 @@
-import { Check, FolderPlus, Loader2, Terminal, Trash2, X } from 'lucide-react';
+import { Check, FolderPlus, Loader2, Plus, Terminal, Trash2, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { AppBootstrap } from '../types/envstack';
 
 interface RuntimesViewProps {
   bootstrap: AppBootstrap;
   syncingPath: boolean;
+  togglingPathKind: string | null;
   onSelectVersion: (kind: string, id: string) => void;
   onAddExternalRoot: () => void;
   onRemoveExternalRoot: (path: string) => void;
   onOpenTerminal: (profile?: string) => void;
   onSyncUserPath: () => void;
   onClearUserPath: () => void;
+  onToggleRuntimePath: (kind: string, label: string, enable: boolean) => void;
 }
 
 const RUNTIME_KINDS = [
@@ -25,14 +27,18 @@ const RUNTIME_KINDS = [
 export function RuntimesView({
   bootstrap,
   syncingPath,
+  togglingPathKind,
   onSelectVersion,
   onAddExternalRoot,
   onRemoveExternalRoot,
   onOpenTerminal,
   onSyncUserPath,
   onClearUserPath,
+  onToggleRuntimePath,
 }: RuntimesViewProps) {
   const { t, format } = useI18n();
+  const normPath = (p: string) => p.trim().replace(/[\\/]+$/, '').toLowerCase();
+  const managedPathSet = new Set(bootstrap.config.user_path_entries.map(normPath));
 
   return (
     <div className="flex flex-col gap-4">
@@ -86,15 +92,62 @@ export function RuntimesView({
                 </div>
               )}
 
-              {activeItem && (
-                <div
-                  className="font-mono text-[10px] truncate selectable"
-                  style={{ color: 'var(--text-dim)' }}
-                  title={activeItem.bin_dir}
-                >
-                  {activeItem.bin_dir}
-                </div>
-              )}
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                {activeItem ? (
+                  <div
+                    className="font-mono text-[10px] truncate selectable min-w-0"
+                    style={{ color: 'var(--text-dim)' }}
+                    title={activeItem.bin_dir}
+                  >
+                    {activeItem.bin_dir}
+                  </div>
+                ) : (
+                  <span />
+                )}
+
+                {(() => {
+                  const inPath = Boolean(
+                    activeItem &&
+                      (managedPathSet.has(normPath(activeItem.bin_dir)) ||
+                        managedPathSet.has(normPath(activeItem.root_dir))),
+                  );
+                  const isBusy = togglingPathKind === rt.id;
+                  const disabled = !activeItem || syncingPath || togglingPathKind !== null;
+                  return (
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => onToggleRuntimePath(rt.id, rt.label, !inPath)}
+                      title={
+                        !activeItem
+                          ? t.runtimes.noVersionsFound
+                          : inPath
+                            ? format(t.runtimes.removeRuntimePathTitle, { name: rt.label })
+                            : format(t.runtimes.addRuntimePathTitle, { name: rt.label })
+                      }
+                      className="ui-btn text-[10px] py-0.5 px-2 shrink-0"
+                      style={
+                        inPath
+                          ? {
+                              background: 'var(--green-soft)',
+                              borderColor: 'var(--green)',
+                              color: 'var(--green)',
+                            }
+                          : undefined
+                      }
+                    >
+                      {isBusy ? (
+                        <Loader2 size={11} className="animate-spin" />
+                      ) : inPath ? (
+                        <Check size={11} />
+                      ) : (
+                        <Plus size={11} />
+                      )}
+                      <span>PATH</span>
+                    </button>
+                  );
+                })()}
+              </div>
             </div>
           );
         })}

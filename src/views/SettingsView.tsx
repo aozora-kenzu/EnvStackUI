@@ -25,6 +25,26 @@ export function SettingsView({
     setDraft(bootstrap.config);
   }, [bootstrap.config]);
 
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute('data-ui-font', draft.ui_font || 'system');
+    root.setAttribute('data-mono-font', draft.mono_font || 'ioskeley-mono');
+    root.setAttribute('data-font-size', draft.font_size || 'default');
+  }, [draft.ui_font, draft.mono_font, draft.font_size]);
+
+  useEffect(() => {
+    return () => {
+      const root = document.documentElement;
+      root.setAttribute('data-ui-font', bootstrap.config.ui_font || 'system');
+      root.setAttribute('data-mono-font', bootstrap.config.mono_font || 'ioskeley-mono');
+      root.setAttribute('data-font-size', bootstrap.config.font_size || 'default');
+    };
+  }, [
+    bootstrap.config.ui_font,
+    bootstrap.config.mono_font,
+    bootstrap.config.font_size,
+  ]);
+
   const handleSave = async () => {
     setSaving(true);
     try {
@@ -54,6 +74,24 @@ export function SettingsView({
       ports: { ...prev.ports, [key]: num },
     }));
   };
+
+  const setWebPort = (proto: 'http' | 'https', val: string) => {
+    const num = Number.parseInt(val, 10);
+    if (Number.isNaN(num) || num < 1 || num > 65535) return;
+    setDraft((prev) => ({
+      ...prev,
+      ports:
+        proto === 'http'
+          ? { ...prev.ports, apache_http: num, nginx_http: num }
+          : { ...prev.ports, apache_https: num, nginx_https: num },
+    }));
+  };
+
+  const activeWeb = draft.active_web_server || 'apache';
+  const webHttpPort = activeWeb === 'nginx' ? draft.ports.nginx_http : draft.ports.apache_http;
+  const webHttpsPort = activeWeb === 'nginx' ? draft.ports.nginx_https : draft.ports.apache_https;
+  const webSuffix =
+    activeWeb === 'nginx' ? 'Nginx' : activeWeb === 'none' ? 'Web' : 'Apache';
 
   return (
     <div className="flex flex-col gap-4 pb-6">
@@ -112,6 +150,73 @@ export function SettingsView({
               <option value="id">Bahasa Indonesia</option>
             </select>
           </label>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <label className="flex flex-col gap-1 text-[12px]">
+            <span style={{ color: 'var(--text-muted)' }}>{t.settings.uiFontLabel}</span>
+            <select
+              value={draft.ui_font || 'system'}
+              onChange={(e) => setDraft((p) => ({ ...p, ui_font: e.target.value }))}
+              className="ui-select"
+            >
+              <option value="system">System (Segoe UI)</option>
+              <option value="ubuntu-sans">Ubuntu Sans (Bundled)</option>
+              <option value="inter">Inter</option>
+              <option value="ioskeley-mono">IoskeleyMono (Bundled)</option>
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1 text-[12px]">
+            <span style={{ color: 'var(--text-muted)' }}>{t.settings.monoFontLabel}</span>
+            <select
+              value={draft.mono_font || 'ioskeley-mono'}
+              onChange={(e) => setDraft((p) => ({ ...p, mono_font: e.target.value }))}
+              className="ui-select"
+            >
+              <option value="ioskeley-mono">IoskeleyMono (Bundled)</option>
+              <option value="cascadia">Cascadia Code</option>
+              <option value="jetbrains">JetBrains Mono</option>
+              <option value="consolas">Consolas</option>
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1 text-[12px]">
+            <span style={{ color: 'var(--text-muted)' }}>{t.settings.fontSizeLabel}</span>
+            <select
+              value={draft.font_size || 'default'}
+              onChange={(e) => setDraft((p) => ({ ...p, font_size: e.target.value }))}
+              className="ui-select"
+            >
+              <option value="compact">{t.settings.fontSizeCompact}</option>
+              <option value="default">{t.settings.fontSizeDefault}</option>
+              <option value="comfortable">{t.settings.fontSizeComfortable}</option>
+            </select>
+          </label>
+        </div>
+
+        <div
+          className="rounded border px-3 py-2 flex items-center justify-between gap-3 flex-wrap"
+          style={{ background: 'var(--bg-input)', borderColor: 'var(--border)' }}
+        >
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              {t.settings.fontPreviewLabel}
+            </span>
+            <span className="text-[13px] font-medium truncate">
+              EnvStackUI — Virtual Hosts, Databases & Multi-Runtime Workspace
+            </span>
+          </div>
+          <code
+            className="font-mono text-[11px] px-2 py-1 rounded border"
+            style={{
+              background: 'var(--bg-surface)',
+              borderColor: 'var(--border)',
+              color: 'var(--accent)',
+            }}
+          >
+            https://app.test · 127.0.0.1:9000 · SELECT * FROM users;
+          </code>
         </div>
       </section>
 
@@ -233,12 +338,30 @@ export function SettingsView({
       <section className="ui-panel p-4 flex flex-col gap-3">
         <h2 className="text-[13px] font-semibold">{t.settings.portsSection}</h2>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-[12px]">
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              {`Web HTTP (${webSuffix})`}
+            </span>
+            <input
+              type="number"
+              value={webHttpPort}
+              onChange={(e) => setWebPort('http', e.target.value)}
+              className="ui-input font-mono"
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              {`Web HTTPS (${webSuffix})`}
+            </span>
+            <input
+              type="number"
+              value={webHttpsPort}
+              onChange={(e) => setWebPort('https', e.target.value)}
+              className="ui-input font-mono"
+            />
+          </label>
           {(
             [
-              ['apache_http', 'Apache HTTP'],
-              ['apache_https', 'Apache HTTPS'],
-              ['nginx_http', 'Nginx HTTP'],
-              ['nginx_https', 'Nginx HTTPS'],
               ['php_cgi', 'PHP FastCGI'],
               ['mysql', 'MariaDB / MySQL'],
               ['postgres', 'PostgreSQL'],

@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import { MailpitToastWindow } from './components/MailpitToastWindow';
+import '@fontsource-variable/ubuntu-sans';
 import './styles/index.css';
 
 const params = new URLSearchParams(window.location.search);

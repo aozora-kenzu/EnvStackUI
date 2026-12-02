@@ -97,9 +97,20 @@ export const en = {
     openAdminer: 'Open Adminer',
     launchDbClient: 'Open DB Client',
     createDatabase: 'Create Database',
+    deleteDatabase: 'Delete Database',
     phpExtensions: 'PHP Extensions & Xdebug',
     sourcePortable: 'portable',
     sourceExternal: 'external',
+    chooseServices: 'Choose Services',
+    stackPanelTitle: 'Active Stack Services',
+    stackWebServer: 'Web Server (Pick One — Port 80 / 443)',
+    stackWebNone: 'None',
+    stackOptional: 'Additional Services',
+    stackHint:
+      'Only one web server runs at a time so ports never collide. PHP FastCGI appears automatically when needed.',
+    applyStack: 'Apply Selection',
+    noSelectedServices:
+      'No services selected. Click "Choose Services" above to pick your stack.',
   },
 
   phpExt: {
@@ -180,6 +191,10 @@ export const en = {
     clearUserPath: 'Remove from User PATH',
     userPathActiveCount: '{count} managed PATH entries active',
     noVersionsFound: 'No versions found',
+    addToPath: 'Add to PATH',
+    inPath: 'In PATH',
+    addRuntimePathTitle: 'Add {name} to Windows User PATH',
+    removeRuntimePathTitle: 'Remove {name} from Windows User PATH',
   },
 
   packages: {
@@ -235,6 +250,9 @@ export const en = {
     openFolder: 'Open Logs Folder',
     emptyLog: 'Log file is empty.',
     linesCount: '{count} lines',
+    showEmpty: 'Show empty logs',
+    noActiveLogs:
+      'No logs with content yet. Tabs appear automatically when services write output.',
   },
 
   settings: {
@@ -245,6 +263,13 @@ export const en = {
     themeDark: 'One Dark',
     themeLight: 'One Light',
     languageLabel: 'Interface Language',
+    uiFontLabel: 'UI Font',
+    monoFontLabel: 'Code / Mono Font',
+    fontSizeLabel: 'Font Scale',
+    fontSizeCompact: 'Compact (12px)',
+    fontSizeDefault: 'Default (13px)',
+    fontSizeComfortable: 'Comfortable (14px)',
+    fontPreviewLabel: 'Live Typography Preview (also synced with Adminer)',
     generalSection: 'General & Document Root',
     wwwRootLabel: 'Document Root (www)',
     browse: 'Browse',
@@ -321,6 +346,19 @@ export const en = {
     empty: 'No user databases found yet.',
   },
 
+  deleteDb: {
+    title: 'Delete Database',
+    nameLabel: 'Database Name',
+    namePlaceholder: 'Select below or type database name...',
+    deleteBtn: 'Delete',
+    confirmBtn: 'Confirm Delete',
+    confirmWarning:
+      'Permanently drop database "{name}"? All tables and data inside it will be lost.',
+    existingTitle: 'Existing Databases (click to select)',
+    loading: 'Loading databases...',
+    empty: 'No user databases found.',
+  },
+
   toasts: {
     rescanDone: 'Rescan complete — {bins} binaries & {sites} sites detected',
     logsRefreshed: 'Refreshed {name} ({count} lines)',
@@ -340,6 +378,7 @@ export const en = {
     siteUnlinked: 'Unlinked project: {path}',
     sitePhpUpdated: 'Updated PHP version for {domain}',
     dbCreated: 'Database {name} is ready ({engine})',
+    dbDeleted: 'Database {name} deleted ({engine})',
     wildcardDnsEnabled: 'Wildcard DNS (*.{tld}) enabled',
     wildcardDnsDisabled: 'Wildcard DNS disabled',
     extensionUpdated: '{name} {state} — restart PHP/Apache to apply',
@@ -348,9 +387,12 @@ export const en = {
     terminalOpened: 'Portable terminal launched',
     userPathSynced: 'Synced {count} runtime paths to User PATH',
     userPathCleared: 'Removed EnvStackUI entries from User PATH',
+    runtimePathAdded: '{name} added to Windows User PATH',
+    runtimePathRemoved: '{name} removed from Windows User PATH',
     packageInstalled: 'Package installed successfully',
     packageUninstalled: 'Package removed successfully',
     settingsSaved: 'Settings saved',
+    stackUpdated: 'Active services updated',
   },
 
   palette: {

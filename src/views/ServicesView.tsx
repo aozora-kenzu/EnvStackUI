@@ -1,8 +1,11 @@
+import { useEffect, useState } from 'react';
 import {
+  Check,
   Database,
   ExternalLink,
   FolderPlus,
   Globe,
+  Layers,
   Loader2,
   Package,
   Play,
@@ -11,6 +14,7 @@ import {
   RotateCw,
   SlidersHorizontal,
   Square,
+  Trash2,
   Unlink,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
@@ -20,6 +24,7 @@ interface ServicesViewProps {
   bootstrap: AppBootstrap;
   busyService: string | null;
   rescanning: boolean;
+  savingStack: boolean;
   onStart: (id: string) => void;
   onStop: (id: string) => void;
   onRestart: (id: string) => void;
@@ -29,17 +34,27 @@ interface ServicesViewProps {
   onLinkServiceBinary: (kind: string) => void;
   onRemoveExternalRoot: (path: string) => void;
   onRescan: () => void;
+  onUpdateServiceSelection: (webServer: string, enabledServices: string[]) => Promise<void>;
   onOpenAdminer: () => void;
   onLaunchDbClient: () => void;
   onOpenCreateDb: (engine: 'mysql' | 'postgres') => void;
+  onOpenDeleteDb: (engine: 'mysql' | 'postgres') => void;
   onOpenPhpExtensions: () => void;
   onOpenUrl: (url: string) => void;
 }
+
+const OPTIONAL_SERVICE_DEFS = [
+  { id: 'mysql', label: 'MariaDB / MySQL' },
+  { id: 'postgres', label: 'PostgreSQL' },
+  { id: 'redis', label: 'Redis' },
+  { id: 'mailpit', label: 'Mailpit' },
+] as const;
 
 export function ServicesView({
   bootstrap,
   busyService,
   rescanning,
+  savingStack,
   onStart,
   onStop,
   onRestart,
@@ -49,14 +64,46 @@ export function ServicesView({
   onLinkServiceBinary,
   onRemoveExternalRoot,
   onRescan,
+  onUpdateServiceSelection,
   onOpenAdminer,
   onLaunchDbClient,
   onOpenCreateDb,
+  onOpenDeleteDb,
   onOpenPhpExtensions,
   onOpenUrl,
 }: ServicesViewProps) {
   const { t } = useI18n();
   const anyInstalled = bootstrap.services.some((s) => s.installed);
+  const [stackOpen, setStackOpen] = useState(false);
+  const [draftWeb, setDraftWeb] = useState<string>(
+    bootstrap.config.active_web_server || 'apache',
+  );
+  const [draftEnabled, setDraftEnabled] = useState<string[]>(
+    bootstrap.config.enabled_services ?? [],
+  );
+
+  useEffect(() => {
+    setDraftWeb(bootstrap.config.active_web_server || 'apache');
+    setDraftEnabled(bootstrap.config.enabled_services ?? []);
+  }, [bootstrap.config.active_web_server, bootstrap.config.enabled_services, stackOpen]);
+
+  const toggleDraftService = (id: string) => {
+    setDraftEnabled((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const getActiveBinaryLabel = (kind: string): string | null => {
+    const items = bootstrap.inventory.binaries[kind] ?? [];
+    const activeId = bootstrap.config.active_versions[kind];
+    const picked = items.find((item) => item.id === activeId) ?? items[0];
+    return picked ? `v${picked.version}` : null;
+  };
+
+  const handleApplyStack = async () => {
+    await onUpdateServiceSelection(draftWeb, draftEnabled);
+    setStackOpen(false);
+  };
 
   const findMatchingExternalRoot = (item: BinaryItem | undefined): string | null => {
     if (!item || item.source !== 'external') return null;
@@ -109,6 +156,14 @@ export function ServicesView({
         <div className="flex items-center gap-1.5 flex-wrap">
           <button
             type="button"
+            onClick={() => setStackOpen((v) => !v)}
+            className={stackOpen ? 'ui-btn ui-btn-primary text-[11px]' : 'ui-btn text-[11px]'}
+          >
+            <Layers size={12} />
+            <span>{t.services.chooseServices}</span>
+          </button>
+          <button
+            type="button"
             onClick={onLinkExternalRoot}
             className="ui-btn text-[11px]"
           >
@@ -135,38 +190,191 @@ export function ServicesView({
         </div>
       </div>
 
-      {!anyInstalled && (
+      {stackOpen && (
         <div
           className="ui-panel p-4 flex flex-col gap-3"
           style={{ borderColor: 'var(--accent)' }}
         >
-          <div>
-            <div className="text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-              {t.services.noBinariesTitle}
-            </div>
-            <p className="text-[12px] mt-1" style={{ color: 'var(--text-muted)' }}>
-              {t.services.noBinariesDesc}
-            </p>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[13px] font-semibold">{t.services.stackPanelTitle}</span>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onGoPackages}
-              className="ui-btn ui-btn-primary"
-            >
-              <Package size={13} />
-              <span>{t.services.goToPackages}</span>
-            </button>
-            <button
-              type="button"
-              onClick={onLinkExternalRoot}
-              className="ui-btn"
-            >
-              <FolderPlus size={13} />
-              <span>{t.services.linkExisting}</span>
-            </button>
+
+          <div className="flex flex-col gap-1.5">
+            <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+              {t.services.stackWebServer}
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'apache', label: 'Apache', ver: getActiveBinaryLabel('apache') },
+                  { id: 'nginx', label: 'Nginx', ver: getActiveBinaryLabel('nginx') },
+                  { id: 'none', label: t.services.stackWebNone, ver: null },
+                ] as const
+              ).map((opt) => {
+                const selected = draftWeb === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setDraftWeb(opt.id)}
+                    className="px-3 py-2 rounded border text-left cursor-pointer flex items-center justify-between gap-2 transition-colors"
+                    style={{
+                      background: selected ? 'var(--accent-soft)' : 'var(--bg-elevated)',
+                      borderColor: selected ? 'var(--accent)' : 'var(--border)',
+                    }}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-3 h-3 rounded-full border flex items-center justify-center shrink-0"
+                        style={{
+                          borderColor: selected ? 'var(--accent)' : 'var(--border)',
+                          background: selected ? 'var(--accent)' : 'transparent',
+                        }}
+                      >
+                        {selected && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                      </span>
+                      <span className="text-[12px] font-medium truncate">{opt.label}</span>
+                    </span>
+                    {opt.id !== 'none' && (
+                      <span
+                        className="font-mono text-[10px] shrink-0"
+                        style={{ color: opt.ver ? 'var(--green)' : 'var(--text-dim)' }}
+                      >
+                        {opt.ver ?? t.services.notInstalled}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+              {t.services.stackOptional}
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+              {OPTIONAL_SERVICE_DEFS.map((opt) => {
+                const checked = draftEnabled.includes(opt.id);
+                const ver = getActiveBinaryLabel(opt.id);
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => toggleDraftService(opt.id)}
+                    className="px-3 py-2 rounded border text-left cursor-pointer flex items-center justify-between gap-2 transition-colors"
+                    style={{
+                      background: checked ? 'var(--accent-soft)' : 'var(--bg-elevated)',
+                      borderColor: checked ? 'var(--accent)' : 'var(--border)',
+                    }}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0"
+                        style={{
+                          borderColor: checked ? 'var(--accent)' : 'var(--border)',
+                          background: checked ? 'var(--accent)' : 'transparent',
+                          color: '#ffffff',
+                        }}
+                      >
+                        {checked && <Check size={10} />}
+                      </span>
+                      <span className="text-[12px] font-medium truncate">{opt.label}</span>
+                    </span>
+                    <span
+                      className="font-mono text-[10px] shrink-0"
+                      style={{ color: ver ? 'var(--green)' : 'var(--text-dim)' }}
+                    >
+                      {ver ?? t.services.notInstalled}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div
+            className="flex items-center justify-between gap-3 pt-2 border-t flex-wrap"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              {t.services.stackHint}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={savingStack}
+                onClick={() => setStackOpen(false)}
+                className="ui-btn text-[11px]"
+              >
+                {t.packages.cancel}
+              </button>
+              <button
+                type="button"
+                disabled={savingStack}
+                onClick={() => void handleApplyStack()}
+                className="ui-btn ui-btn-primary text-[11px]"
+              >
+                {savingStack ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <Check size={12} />
+                )}
+                <span>{t.services.applyStack}</span>
+              </button>
+            </div>
           </div>
         </div>
+      )}
+
+      {bootstrap.services.length === 0 ? (
+        <div className="ui-panel p-6 flex items-center justify-between gap-4 flex-wrap">
+          <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+            {t.services.noSelectedServices}
+          </p>
+          <button
+            type="button"
+            onClick={() => setStackOpen(true)}
+            className="ui-btn ui-btn-primary text-[11px]"
+          >
+            <Layers size={12} />
+            <span>{t.services.chooseServices}</span>
+          </button>
+        </div>
+      ) : (
+        !anyInstalled && (
+          <div
+            className="ui-panel p-4 flex flex-col gap-3"
+            style={{ borderColor: 'var(--accent)' }}
+          >
+            <div>
+              <div className="text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                {t.services.noBinariesTitle}
+              </div>
+              <p className="text-[12px] mt-1" style={{ color: 'var(--text-muted)' }}>
+                {t.services.noBinariesDesc}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onGoPackages}
+                className="ui-btn ui-btn-primary"
+              >
+                <Package size={13} />
+                <span>{t.services.goToPackages}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onLinkExternalRoot}
+                className="ui-btn"
+              >
+                <FolderPlus size={13} />
+                <span>{t.services.linkExisting}</span>
+              </button>
+            </div>
+          </div>
+        )
       )}
 
       {/* Compact inline Linked External Binary Folders bar */}
@@ -216,7 +424,7 @@ export function ServicesView({
                 borderColor: isRunning ? 'var(--green)' : 'var(--border)',
               }}
             >
-              <div className="grid grid-cols-1 md:grid-cols-[270px_minmax(220px,1fr)_136px] items-center gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-[270px_minmax(200px,1fr)_210px] items-center gap-3">
                 {/* Col 1: status dot + name + badges */}
                 <div className="flex items-center gap-3 min-w-0">
                   <span
@@ -358,6 +566,15 @@ export function ServicesView({
                         className="ui-btn w-7 h-7 p-0 flex items-center justify-center shrink-0"
                       >
                         <PlusCircle size={13} style={{ color: 'var(--green)' }} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenDeleteDb(svc.id as 'mysql' | 'postgres')}
+                        title={t.services.deleteDatabase}
+                        aria-label={t.services.deleteDatabase}
+                        className="ui-btn w-7 h-7 p-0 flex items-center justify-center shrink-0"
+                      >
+                        <Trash2 size={13} style={{ color: 'var(--red)' }} />
                       </button>
                       <button
                         type="button"

@@ -99,9 +99,20 @@ export const id: TranslationKeys = {
     openAdminer: 'Buka Adminer',
     launchDbClient: 'Buka Klien DB',
     createDatabase: 'Buat Database',
+    deleteDatabase: 'Hapus Database',
     phpExtensions: 'Ekstensi PHP & Xdebug',
     sourcePortable: 'portabel',
     sourceExternal: 'eksternal',
+    chooseServices: 'Atur Layanan',
+    stackPanelTitle: 'Pilihan Layanan Aktif',
+    stackWebServer: 'Web Server (Pilih Satu — Port 80 / 443)',
+    stackWebNone: 'Nonaktif',
+    stackOptional: 'Layanan Tambahan',
+    stackHint:
+      'Hanya satu web server yang aktif agar port tidak bentrok. PHP FastCGI muncul otomatis saat dibutuhkan.',
+    applyStack: 'Terapkan Pilihan',
+    noSelectedServices:
+      'Belum ada layanan yang dipilih. Klik "Atur Layanan" di atas untuk memilih stack Anda.',
   },
 
   phpExt: {
@@ -182,6 +193,10 @@ export const id: TranslationKeys = {
     clearUserPath: 'Hapus dari User PATH',
     userPathActiveCount: '{count} entri PATH aktif dikelola',
     noVersionsFound: 'Tidak ada versi ditemukan',
+    addToPath: 'Tambah ke PATH',
+    inPath: 'Di PATH',
+    addRuntimePathTitle: 'Tambahkan {name} ke User PATH Windows',
+    removeRuntimePathTitle: 'Hapus {name} dari User PATH Windows',
   },
 
   packages: {
@@ -237,6 +252,9 @@ export const id: TranslationKeys = {
     openFolder: 'Buka Folder Log',
     emptyLog: 'File log masih kosong.',
     linesCount: '{count} baris',
+    showEmpty: 'Tampilkan log kosong',
+    noActiveLogs:
+      'Belum ada log yang berisi. Tab akan muncul otomatis saat layanan menulis output.',
   },
 
   settings: {
@@ -247,6 +265,13 @@ export const id: TranslationKeys = {
     themeDark: 'One Dark',
     themeLight: 'One Light',
     languageLabel: 'Bahasa Antarmuka',
+    uiFontLabel: 'Font Antarmuka (UI)',
+    monoFontLabel: 'Font Kode / Monospace',
+    fontSizeLabel: 'Ukuran Font',
+    fontSizeCompact: 'Rapat (12px)',
+    fontSizeDefault: 'Bawaan (13px)',
+    fontSizeComfortable: 'Lega (14px)',
+    fontPreviewLabel: 'Pratinjau Tipografi Langsung (ikut diterapkan ke Adminer)',
     generalSection: 'Umum & Document Root',
     wwwRootLabel: 'Document Root (www)',
     browse: 'Pilih',
@@ -323,6 +348,19 @@ export const id: TranslationKeys = {
     empty: 'Belum ada database pengguna.',
   },
 
+  deleteDb: {
+    title: 'Hapus Database',
+    nameLabel: 'Nama Database',
+    namePlaceholder: 'Pilih di bawah atau ketik nama database...',
+    deleteBtn: 'Hapus',
+    confirmBtn: 'Konfirmasi Hapus',
+    confirmWarning:
+      'Hapus permanen database "{name}"? Seluruh tabel dan data di dalamnya akan hilang.',
+    existingTitle: 'Database Tersedia (klik untuk memilih)',
+    loading: 'Memuat daftar database...',
+    empty: 'Tidak ada database pengguna.',
+  },
+
   toasts: {
     rescanDone: 'Pemindaian selesai — {bins} binary & {sites} situs ditemukan',
     logsRefreshed: '{name} disegarkan ({count} baris)',
@@ -342,6 +380,7 @@ export const id: TranslationKeys = {
     siteUnlinked: 'Tautan proyek diputus: {path}',
     sitePhpUpdated: 'Versi PHP diperbarui untuk {domain}',
     dbCreated: 'Database {name} siap digunakan ({engine})',
+    dbDeleted: 'Database {name} berhasil dihapus ({engine})',
     wildcardDnsEnabled: 'Wildcard DNS (*.{tld}) diaktifkan',
     wildcardDnsDisabled: 'Wildcard DNS dinonaktifkan',
     extensionUpdated: '{name} {state} — restart PHP/Apache untuk menerapkan',
@@ -350,9 +389,12 @@ export const id: TranslationKeys = {
     terminalOpened: 'Terminal portabel dibuka',
     userPathSynced: '{count} path runtime disinkronkan ke User PATH',
     userPathCleared: 'Entri EnvStackUI dihapus dari User PATH',
+    runtimePathAdded: '{name} ditambahkan ke User PATH Windows',
+    runtimePathRemoved: '{name} dihapus dari User PATH Windows',
     packageInstalled: 'Paket berhasil dipasang',
     packageUninstalled: 'Paket berhasil dihapus',
     settingsSaved: 'Pengaturan tersimpan',
+    stackUpdated: 'Pilihan layanan aktif diperbarui',
   },
 
   palette: {

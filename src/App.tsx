@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { AboutModal } from './components/AboutModal';
 import { CommandPalette } from './components/CommandPalette';
 import { ContextMenu } from './components/ContextMenu';
 import { CreateDbModal } from './components/CreateDbModal';
+import { DeleteDbModal } from './components/DeleteDbModal';
 import { PhpExtensionsModal } from './components/PhpExtensionsModal';
 import { Sidebar } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
@@ -45,6 +47,10 @@ export function App() {
     engine: 'mysql' | 'postgres';
     initialName: string;
   }>({ open: false, engine: 'mysql', initialName: '' });
+  const [deleteDbModal, setDeleteDbModal] = useState<{
+    open: boolean;
+    engine: 'mysql' | 'postgres';
+  }>({ open: false, engine: 'mysql' });
   const [busyService, setBusyService] = useState<string | null>(null);
   const [busyAll, setBusyAll] = useState(false);
   const [rescanning, setRescanning] = useState(false);
@@ -53,6 +59,8 @@ export function App() {
   const [trustingCa, setTrustingCa] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [syncingPath, setSyncingPath] = useState(false);
+  const [togglingPathKind, setTogglingPathKind] = useState<string | null>(null);
+  const [savingStack, setSavingStack] = useState(false);
   const [toast, setToast] = useState<{ msg: string; kind: 'ok' | 'err' | 'info' } | null>(null);
   const [cachedUpdate, setCachedUpdate] = useState<UpdateCheckResult | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
@@ -77,9 +85,41 @@ export function App() {
   }, [refreshBootstrap]);
 
   useEffect(() => {
+    const root = document.documentElement;
     const theme: ThemeMode = bootstrap?.config.theme === 'light' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', theme);
-  }, [bootstrap?.config.theme]);
+    root.setAttribute('data-theme', theme);
+    root.setAttribute('data-ui-font', bootstrap?.config.ui_font || 'system');
+    root.setAttribute('data-mono-font', bootstrap?.config.mono_font || 'ioskeley-mono');
+    root.setAttribute('data-font-size', bootstrap?.config.font_size || 'default');
+  }, [
+    bootstrap?.config.theme,
+    bootstrap?.config.ui_font,
+    bootstrap?.config.mono_font,
+    bootstrap?.config.font_size,
+  ]);
+
+  const shownRef = useRef(false);
+  const revealMainWindow = useCallback(() => {
+    if (shownRef.current) return;
+    shownRef.current = true;
+    const win = getCurrentWindow();
+    void win.show().then(() => win.setFocus()).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!bootstrap) return;
+    const id = window.requestAnimationFrame(() => {
+      revealMainWindow();
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [bootstrap, revealMainWindow]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      revealMainWindow();
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [revealMainWindow]);
 
   useEffect(() => {
     if (!bootstrap?.config.auto_check_updates) return;
@@ -273,6 +313,22 @@ export function App() {
     showToast(fmt(dict.toasts.binaryUnlinked, { path }), 'info');
   };
 
+  const handleUpdateServiceSelection = async (
+    webServer: string,
+    enabledServices: string[],
+  ) => {
+    setSavingStack(true);
+    try {
+      const updated = await api.updateServiceSelection(webServer, enabledServices);
+      setBootstrap(updated);
+      showToast(dict.toasts.stackUpdated, 'ok');
+    } catch (e) {
+      showToast(String(e), 'err');
+    } finally {
+      setSavingStack(false);
+    }
+  };
+
   const handleSyncHosts = async () => {
     setSyncingHosts(true);
     try {
@@ -420,6 +476,28 @@ export function App() {
       showToast(String(e), 'err');
     } finally {
       setSyncingPath(false);
+    }
+  };
+
+  const handleToggleRuntimeUserPath = async (
+    kind: string,
+    label: string,
+    enable: boolean,
+  ) => {
+    setTogglingPathKind(kind);
+    try {
+      const updated = await api.toggleRuntimeUserPath(kind, enable);
+      setBootstrap(updated);
+      showToast(
+        fmt(enable ? dict.toasts.runtimePathAdded : dict.toasts.runtimePathRemoved, {
+          name: label,
+        }),
+        enable ? 'ok' : 'info',
+      );
+    } catch (e) {
+      showToast(String(e), 'err');
+    } finally {
+      setTogglingPathKind(null);
     }
   };
 
@@ -610,6 +688,7 @@ export function App() {
                 bootstrap={bootstrap}
                 busyService={busyService}
                 rescanning={rescanning}
+                savingStack={savingStack}
                 onStart={handleStartService}
                 onStop={handleStopService}
                 onRestart={handleRestartService}
@@ -619,11 +698,13 @@ export function App() {
                 onLinkServiceBinary={handleLinkServiceBinary}
                 onRemoveExternalRoot={handleRemoveExternalRoot}
                 onRescan={handleRescan}
+                onUpdateServiceSelection={handleUpdateServiceSelection}
                 onOpenAdminer={handleOpenAdminer}
                 onLaunchDbClient={handleLaunchDbClient}
                 onOpenCreateDb={(engine) =>
                   setCreateDbModal({ open: true, engine, initialName: '' })
                 }
+                onOpenDeleteDb={(engine) => setDeleteDbModal({ open: true, engine })}
                 onOpenPhpExtensions={() => setPhpExtOpen(true)}
                 onOpenUrl={(u) => api.openExternalUrl(u)}
               />
@@ -658,12 +739,14 @@ export function App() {
               <RuntimesView
                 bootstrap={bootstrap}
                 syncingPath={syncingPath}
+                togglingPathKind={togglingPathKind}
                 onSelectVersion={handleSelectVersion}
                 onAddExternalRoot={handleAddExternalRoot}
                 onRemoveExternalRoot={handleRemoveExternalRoot}
                 onOpenTerminal={(prof) => handleOpenTerminal(prof)}
                 onSyncUserPath={handleSyncUserPath}
                 onClearUserPath={handleClearUserPath}
+                onToggleRuntimePath={handleToggleRuntimeUserPath}
               />
             )}
 
@@ -805,6 +888,15 @@ export function App() {
           onClose={() => setCreateDbModal((prev) => ({ ...prev, open: false }))}
           onCreated={(dbName, eng) =>
             showToast(fmt(dict.toasts.dbCreated, { name: dbName, engine: eng }), 'ok')
+          }
+        />
+
+        <DeleteDbModal
+          open={deleteDbModal.open}
+          engine={deleteDbModal.engine}
+          onClose={() => setDeleteDbModal((prev) => ({ ...prev, open: false }))}
+          onDeleted={(dbName, eng) =>
+            showToast(fmt(dict.toasts.dbDeleted, { name: dbName, engine: eng }), 'info')
           }
         />
 

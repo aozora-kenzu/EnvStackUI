@@ -43,6 +43,7 @@ const CATEGORIES: { id: string; label: string; hint: string }[] = [
   { id: 'postgres', label: 'PostgreSQL', hint: 'theseus-rs/postgresql-binaries' },
   { id: 'redis', label: 'Redis', hint: 'redis-windows/redis-windows' },
   { id: 'go', label: 'Go', hint: 'go.dev' },
+  { id: 'git', label: 'Git', hint: 'git-for-windows/git' },
   { id: 'mailpit', label: 'Mailpit', hint: 'axllent/mailpit' },
   { id: 'composer', label: 'Composer', hint: 'getcomposer.org' },
   { id: 'adminer', label: 'Adminer', hint: 'vrana/adminer' },
@@ -650,7 +651,6 @@ export function PackagesView({
                       {c.label} (bin/{c.id})
                     </option>
                   ))}
-                  <option value="git">Git (bin/git)</option>
                 </select>
               </label>
 

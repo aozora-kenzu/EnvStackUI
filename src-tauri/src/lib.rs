@@ -71,6 +71,10 @@ fn resolve_active_web_ports(config: &AppConfig, services: &[ServiceStatus]) -> (
         (config.ports.apache_http, config.ports.apache_https)
     } else if is_state("nginx", "running") {
         (config.ports.nginx_http, config.ports.nginx_https)
+    } else if config.active_web_server == "nginx" {
+        (config.ports.nginx_http, config.ports.nginx_https)
+    } else if config.active_web_server == "apache" {
+        (config.ports.apache_http, config.ports.apache_https)
     } else if is_installed("apache") {
         (config.ports.apache_http, config.ports.apache_https)
     } else if is_installed("nginx") {
@@ -91,38 +95,139 @@ fn apache_uses_mod_php(inv: &Inventory, cfg: &AppConfig) -> bool {
         .unwrap_or(false)
 }
 
-fn services_to_start_all(inv: &Inventory, cfg: &AppConfig) -> Vec<&'static str> {
-    let has_apache = scanner::get_active_binary(inv, cfg, "apache").is_some();
-    let has_nginx = scanner::get_active_binary(inv, cfg, "nginx").is_some();
-    let primary_web = if has_apache {
-        Some("apache")
-    } else if has_nginx {
-        Some("nginx")
+fn ensure_service_selection_initialized(config: &mut AppConfig, inv: &Inventory) -> bool {
+    let mut changed = false;
+
+    if !matches!(
+        config.active_web_server.as_str(),
+        "apache" | "nginx" | "none"
+    ) {
+        let has_apache = scanner::get_active_binary(inv, config, "apache").is_some();
+        let has_nginx = scanner::get_active_binary(inv, config, "nginx").is_some();
+        config.active_web_server = if has_apache {
+            "apache".to_string()
+        } else if has_nginx {
+            "nginx".to_string()
+        } else {
+            "apache".to_string()
+        };
+        if config.ports.nginx_http == 8080 && config.ports.nginx_https == 8443 {
+            config.ports.nginx_http = config.ports.apache_http;
+            config.ports.nginx_https = config.ports.apache_https;
+        }
+        changed = true;
+    }
+
+    if config.enabled_services.is_none() {
+        let mut list: Vec<String> = portable::OPTIONAL_SERVICES
+            .iter()
+            .filter(|id| scanner::get_active_binary(inv, config, id).is_some())
+            .map(|id| (*id).to_string())
+            .collect();
+        if list.is_empty() {
+            list = vec!["mysql".to_string(), "mailpit".to_string()];
+        }
+        config.enabled_services = Some(list);
+        changed = true;
+    }
+
+    changed
+}
+
+fn auto_enable_installed_service(config: &mut AppConfig, inv: &Inventory, kind: &str) {
+    ensure_service_selection_initialized(config, inv);
+
+    if portable::OPTIONAL_SERVICES.contains(&kind) {
+        let mut current = config.enabled_services.clone().unwrap_or_default();
+        if !current.iter().any(|s| s == kind) {
+            current.push(kind.to_string());
+        }
+        config.enabled_services = Some(portable::normalize_enabled_services(&current));
+    } else if kind == "apache" || kind == "nginx" {
+        let current_has_bin = matches!(config.active_web_server.as_str(), "apache" | "nginx")
+            && scanner::get_active_binary(inv, config, &config.active_web_server).is_some();
+        if config.active_web_server == "none" || !current_has_bin {
+            config.active_web_server = kind.to_string();
+        }
+    }
+}
+
+fn visible_service_ids(
+    inv: &Inventory,
+    cfg: &AppConfig,
+    running_ids: &HashSet<String>,
+) -> Vec<&'static str> {
+    let web = if matches!(cfg.active_web_server.as_str(), "apache" | "nginx" | "none") {
+        cfg.active_web_server.as_str()
     } else {
-        None
+        "apache"
     };
 
     let has_php = scanner::get_active_binary(inv, cfg, "php").is_some();
-    let need_fcgi = has_php && (primary_web != Some("apache") || !apache_uses_mod_php(inv, cfg));
+    let need_fcgi = running_ids.contains("php")
+        || web == "nginx"
+        || (web == "apache" && has_php && !apache_uses_mod_php(inv, cfg));
+
+    let is_opt_enabled = |id: &str| {
+        running_ids.contains(id)
+            || cfg
+                .enabled_services
+                .as_ref()
+                .map(|list| list.iter().any(|item| item == id))
+                .unwrap_or(true)
+    };
 
     let mut ids = Vec::new();
+    if web == "apache" || running_ids.contains("apache") {
+        ids.push("apache");
+    }
+    if web == "nginx" || running_ids.contains("nginx") {
+        ids.push("nginx");
+    }
     if need_fcgi {
         ids.push("php");
     }
-    if scanner::get_active_binary(inv, cfg, "mysql").is_some() {
-        ids.push("mysql");
+    for id in portable::OPTIONAL_SERVICES {
+        if is_opt_enabled(id) {
+            ids.push(id);
+        }
     }
-    if scanner::get_active_binary(inv, cfg, "postgres").is_some() {
-        ids.push("postgres");
+    ids
+}
+
+fn visible_statuses(
+    services: &ServiceManager,
+    cfg: &AppConfig,
+    inv: &Inventory,
+) -> Vec<ServiceStatus> {
+    let all = services.get_statuses(cfg, inv);
+    let running_ids: HashSet<String> = all
+        .iter()
+        .filter(|s| s.state == "running" || s.state == "starting")
+        .map(|s| s.id.clone())
+        .collect();
+    let allowed = visible_service_ids(inv, cfg, &running_ids);
+    all.into_iter()
+        .filter(|s| allowed.contains(&s.id.as_str()))
+        .collect()
+}
+
+fn services_to_start_all(inv: &Inventory, cfg: &AppConfig) -> Vec<&'static str> {
+    let visible = visible_service_ids(inv, cfg, &HashSet::new());
+    let mut ids = Vec::new();
+
+    if visible.contains(&"php") && scanner::get_active_binary(inv, cfg, "php").is_some() {
+        ids.push("php");
     }
-    if scanner::get_active_binary(inv, cfg, "redis").is_some() {
-        ids.push("redis");
+    for id in portable::OPTIONAL_SERVICES {
+        if visible.contains(&id) && scanner::get_active_binary(inv, cfg, id).is_some() {
+            ids.push(id);
+        }
     }
-    if scanner::get_active_binary(inv, cfg, "mailpit").is_some() {
-        ids.push("mailpit");
-    }
-    if let Some(web) = primary_web {
-        ids.push(web);
+    for web in ["apache", "nginx"] {
+        if visible.contains(&web) && scanner::get_active_binary(inv, cfg, web).is_some() {
+            ids.push(web);
+        }
     }
     ids
 }
@@ -155,20 +260,24 @@ fn restart_all_with_clones(
     let running_ids: HashSet<String> = services
         .get_statuses(cfg, inv)
         .into_iter()
-        .filter(|s| s.state == "running")
+        .filter(|s| s.state == "running" || s.state == "starting")
         .map(|s| s.id)
         .collect();
 
-    let targets: Vec<&'static str> = if running_ids.is_empty() {
-        services_to_start_all(inv, cfg)
-    } else {
-        ["php", "mysql", "postgres", "redis", "mailpit", "apache", "nginx"]
-            .into_iter()
-            .filter(|id| running_ids.contains(*id) && scanner::get_active_binary(inv, cfg, id).is_some())
-            .collect()
-    };
+    let active_stack = services_to_start_all(inv, cfg);
+    let targets: Vec<&'static str> = [
+        "php", "mysql", "postgres", "redis", "mailpit", "apache", "nginx",
+    ]
+    .into_iter()
+    .filter(|id| {
+        (running_ids.contains(*id) || active_stack.contains(id))
+            && scanner::get_active_binary(inv, cfg, id).is_some()
+    })
+    .collect();
 
     services.stop_all(paths, Some(app));
+    services.cleanup_web_server_ports("apache", cfg.ports.apache_http, cfg.ports.apache_https, paths);
+    services.cleanup_web_server_ports("nginx", cfg.ports.nginx_http, cfg.ports.nginx_https, paths);
     std::thread::sleep(std::time::Duration::from_millis(250));
 
     let mut errors = Vec::new();
@@ -213,8 +322,9 @@ fn spawn_www_watcher_for_app(
 fn build_bootstrap(state: &AppState) -> AppBootstrap {
     let config = state.config.lock().unwrap().clone();
     let inventory = state.inventory.lock().unwrap().clone();
-    let services = state.services.get_statuses(&config, &inventory);
-    let web_ports = resolve_active_web_ports(&config, &services);
+    let all_services = state.services.get_statuses(&config, &inventory);
+    let services = visible_statuses(&state.services, &config, &inventory);
+    let web_ports = resolve_active_web_ports(&config, &all_services);
     let www_root = state.paths.active_www_root(&config);
     let sites = vhosts::scan_sites(
         &www_root,
@@ -257,7 +367,8 @@ async fn rescan_all(state: State<'_, AppState>) -> Result<AppBootstrap, String> 
     let mut cfg = state.config.lock().unwrap().clone();
     let (cfg, inv) = tokio::task::spawn_blocking(move || {
         let (inv, changed) = scanner::scan_inventory(&paths, &mut cfg);
-        if changed {
+        let sel_changed = ensure_service_selection_initialized(&mut cfg, &inv);
+        if changed || sel_changed {
             let _ = save_config(&paths, &cfg);
         }
         (cfg, inv)
@@ -282,8 +393,10 @@ fn update_config(
     };
     let mut updated = new_config;
     let (inv, _) = scanner::scan_inventory(&state.paths, &mut updated);
+    ensure_service_selection_initialized(&mut updated, &inv);
     save_config(&state.paths, &updated).map_err(|e| e.to_string())?;
     state.dns.set_tld(&updated.tld);
+    let _ = packages::sync_adminer_theme_if_installed(&state.paths, &updated);
 
     let new_www = state.paths.active_www_root(&updated);
     if new_www != old_www {
@@ -379,6 +492,7 @@ fn link_service_binary_folder(
     });
 
     if let Some(bin) = matched {
+        auto_enable_installed_service(&mut cfg, &inv, &kind);
         cfg.active_versions.insert(kind, bin.id.clone());
         save_config(&state.paths, &cfg).map_err(|e| e.to_string())?;
         *state.inventory.lock().unwrap() = inv;
@@ -391,6 +505,85 @@ fn link_service_binary_folder(
         }
         Err(format!("No '{kind}' binary found in {trimmed}"))
     }
+}
+
+#[tauri::command]
+async fn update_service_selection(
+    web_server: String,
+    enabled_services: Vec<String>,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<AppBootstrap, String> {
+    let normalized_web = portable::normalize_web_server(&web_server).to_string();
+    let normalized_enabled = portable::normalize_enabled_services(&enabled_services);
+
+    let (old_cfg, inv, to_stop) = {
+        let cfg = state.config.lock().unwrap().clone();
+        let inv = state.inventory.lock().unwrap().clone();
+        let mut next_cfg = cfg.clone();
+        next_cfg.active_web_server = normalized_web.clone();
+        next_cfg.enabled_services = Some(normalized_enabled.clone());
+
+        let target_visible = visible_service_ids(&inv, &next_cfg, &HashSet::new());
+        let running: Vec<String> = state
+            .services
+            .get_statuses(&cfg, &inv)
+            .into_iter()
+            .filter(|s| {
+                (s.state == "running" || s.state == "starting")
+                    && !target_visible.contains(&s.id.as_str())
+            })
+            .map(|s| s.id)
+            .collect();
+        (cfg, inv, running)
+    };
+
+    let target_web = normalized_web.clone();
+    {
+        let paths = state.paths.clone();
+        let services = state.services.clone();
+        let app_clone = app.clone();
+        let ports = old_cfg.ports.clone();
+        tokio::task::spawn_blocking(move || {
+            for id in to_stop {
+                let _ = services.stop_service(&id, &paths, Some(&app_clone));
+            }
+            if target_web != "apache" {
+                let _ = services.stop_service("apache", &paths, Some(&app_clone));
+                services.cleanup_web_server_ports(
+                    "apache",
+                    ports.apache_http,
+                    ports.apache_https,
+                    &paths,
+                );
+            }
+            if target_web != "nginx" {
+                let _ = services.stop_service("nginx", &paths, Some(&app_clone));
+                services.cleanup_web_server_ports(
+                    "nginx",
+                    ports.nginx_http,
+                    ports.nginx_https,
+                    &paths,
+                );
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    let updated_cfg = {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.active_web_server = normalized_web;
+        cfg.enabled_services = Some(normalized_enabled);
+        save_config(&state.paths, &cfg).map_err(|e| e.to_string())?;
+        cfg.clone()
+    };
+
+    if updated_cfg.auto_vhost && old_cfg.active_web_server != updated_cfg.active_web_server {
+        let _ = sync_vhosts_with_clones(&state.paths, &updated_cfg, &inv, &state.services);
+    }
+
+    Ok(build_bootstrap(&state))
 }
 
 #[tauri::command]
@@ -408,7 +601,7 @@ async fn start_service(
         services
             .start_service(&id, &paths, &cfg, &inv, Some(&app))
             .map_err(|e| format!("{e:#}"))?;
-        Ok::<Vec<ServiceStatus>, String>(services.get_statuses(&cfg, &inv))
+        Ok::<Vec<ServiceStatus>, String>(visible_statuses(&services, &cfg, &inv))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -429,7 +622,22 @@ async fn stop_service(
         services
             .stop_service(&id, &paths, Some(&app))
             .map_err(|e| format!("{e:#}"))?;
-        Ok::<Vec<ServiceStatus>, String>(services.get_statuses(&cfg, &inv))
+        if id == "apache" {
+            services.cleanup_web_server_ports(
+                "apache",
+                cfg.ports.apache_http,
+                cfg.ports.apache_https,
+                &paths,
+            );
+        } else if id == "nginx" {
+            services.cleanup_web_server_ports(
+                "nginx",
+                cfg.ports.nginx_http,
+                cfg.ports.nginx_https,
+                &paths,
+            );
+        }
+        Ok::<Vec<ServiceStatus>, String>(visible_statuses(&services, &cfg, &inv))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -448,10 +656,11 @@ async fn restart_service(
 
     tokio::task::spawn_blocking(move || {
         let _ = services.stop_service(&id, &paths, Some(&app));
+        std::thread::sleep(std::time::Duration::from_millis(150));
         services
             .start_service(&id, &paths, &cfg, &inv, Some(&app))
             .map_err(|e| format!("{e:#}"))?;
-        Ok::<Vec<ServiceStatus>, String>(services.get_statuses(&cfg, &inv))
+        Ok::<Vec<ServiceStatus>, String>(visible_statuses(&services, &cfg, &inv))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -472,7 +681,7 @@ async fn start_all_services(
         if !errors.is_empty() {
             return Err(errors.join(" | "));
         }
-        Ok(services.get_statuses(&cfg, &inv))
+        Ok(visible_statuses(&services, &cfg, &inv))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -493,7 +702,7 @@ async fn restart_all_services(
         if !errors.is_empty() {
             return Err(errors.join(" | "));
         }
-        Ok(services.get_statuses(&cfg, &inv))
+        Ok(visible_statuses(&services, &cfg, &inv))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -511,7 +720,9 @@ async fn stop_all_services(
 
     tokio::task::spawn_blocking(move || {
         services.stop_all(&paths, Some(&app));
-        services.get_statuses(&cfg, &inv)
+        services.cleanup_web_server_ports("apache", cfg.ports.apache_http, cfg.ports.apache_https, &paths);
+        services.cleanup_web_server_ports("nginx", cfg.ports.nginx_http, cfg.ports.nginx_https, &paths);
+        visible_statuses(&services, &cfg, &inv)
     })
     .await
     .map_err(|e| e.to_string())
@@ -752,6 +963,25 @@ async fn create_database(
 }
 
 #[tauri::command]
+async fn delete_database(
+    engine: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    let cfg = state.config.lock().unwrap().clone();
+    let inv = state.inventory.lock().unwrap().clone();
+    tokio::task::spawn_blocking(move || match engine.as_str() {
+        "mysql" => services::delete_mysql_database(&name, &cfg, &inv).map_err(|e| format!("{e:#}")),
+        "postgres" => {
+            services::delete_postgres_database(&name, &cfg, &inv).map_err(|e| format!("{e:#}"))
+        }
+        other => Err(format!("Unsupported database engine: {other}")),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn get_php_extensions(state: State<'_, AppState>) -> Result<PhpExtensionsPayload, String> {
     let cfg = state.config.lock().unwrap().clone();
     let inv = state.inventory.lock().unwrap().clone();
@@ -848,6 +1078,21 @@ fn clear_user_path(state: State<'_, AppState>) -> Result<AppBootstrap, String> {
 }
 
 #[tauri::command]
+fn toggle_runtime_user_path(
+    kind: String,
+    enable: bool,
+    state: State<'_, AppState>,
+) -> Result<AppBootstrap, String> {
+    let mut cfg = state.config.lock().unwrap();
+    let inv = state.inventory.lock().unwrap().clone();
+    terminal::toggle_runtime_user_path(&mut cfg, &inv, &kind, enable)
+        .map_err(|e| format!("{e:#}"))?;
+    save_config(&state.paths, &cfg).map_err(|e| e.to_string())?;
+    drop(cfg);
+    Ok(build_bootstrap(&state))
+}
+
+#[tauri::command]
 fn open_path_in_explorer(path: String) -> Result<(), String> {
     let p = PathBuf::from(&path);
     if !p.exists() {
@@ -862,7 +1107,8 @@ fn open_path_in_explorer(path: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn open_adminer(state: State<'_, AppState>, app: AppHandle) -> Result<String, String> {
-    packages::ensure_adminer(&state.paths, Some(&app))
+    let cfg_snapshot = { state.config.lock().unwrap().clone() };
+    packages::ensure_adminer(&state.paths, &cfg_snapshot, Some(&app))
         .await
         .map_err(|e| format!("{e:#}"))?;
 
@@ -877,10 +1123,18 @@ async fn open_adminer(state: State<'_, AppState>, app: AppHandle) -> Result<Stri
         .iter()
         .any(|s| s.id == "apache" && s.state == "running");
 
-    let url = if nginx_running && !apache_running {
-        format!("http://localhost:{}/__adminer/", cfg.ports.nginx_http)
+    let port = if nginx_running && !apache_running {
+        cfg.ports.nginx_http
+    } else if !apache_running && cfg.active_web_server == "nginx" {
+        cfg.ports.nginx_http
     } else {
-        format!("http://localhost:{}/__adminer/", cfg.ports.apache_http)
+        cfg.ports.apache_http
+    };
+
+    let url = if port == 80 {
+        "http://localhost/__adminer/".to_string()
+    } else {
+        format!("http://localhost:{port}/__adminer/")
     };
     Ok(url)
 }
@@ -955,6 +1209,7 @@ async fn install_online_package(
 
     let mut cfg = state.config.lock().unwrap();
     let (inv, _) = scanner::scan_inventory(&state.paths, &mut cfg);
+    auto_enable_installed_service(&mut cfg, &inv, &item.kind);
     save_config(&state.paths, &cfg).map_err(|e| e.to_string())?;
     *state.inventory.lock().unwrap() = inv;
     drop(cfg);
@@ -993,6 +1248,7 @@ async fn install_custom_archive(
 
     let mut cfg = state.config.lock().unwrap();
     let (inv, _) = scanner::scan_inventory(&state.paths, &mut cfg);
+    auto_enable_installed_service(&mut cfg, &inv, &kind);
     save_config(&state.paths, &cfg).map_err(|e| e.to_string())?;
     *state.inventory.lock().unwrap() = inv;
     drop(cfg);
@@ -1274,11 +1530,13 @@ pub fn run() {
             let _ = ssl::ensure_root_ca(&paths.etc_ssl);
 
             let mut config = load_config(&paths);
+            let _ = packages::sync_adminer_theme_if_installed(&paths, &config);
             let initial_www = paths.active_www_root(&config);
             let seeded = portable::ensure_default_website(&initial_www, &mut config).unwrap_or(false);
             let (inventory, changed) = scanner::scan_inventory(&paths, &mut config);
+            let sel_changed = ensure_service_selection_initialized(&mut config, &inventory);
             let rc_changed = vhosts::sync_envstackrc_pins_to_config(&initial_www, &mut config, &inventory);
-            if changed || seeded || rc_changed {
+            if changed || seeded || rc_changed || sel_changed {
                 let _ = save_config(&paths, &config);
             }
 
@@ -1366,6 +1624,7 @@ pub fn run() {
             add_external_bin_root,
             remove_external_bin_root,
             link_service_binary_folder,
+            update_service_selection,
             start_service,
             stop_service,
             restart_service,
@@ -1382,6 +1641,7 @@ pub fn run() {
             set_site_php_version,
             list_databases,
             create_database,
+            delete_database,
             get_php_extensions,
             toggle_php_extension,
             enable_wildcard_dns,
@@ -1389,6 +1649,7 @@ pub fn run() {
             open_terminal,
             sync_user_path,
             clear_user_path,
+            toggle_runtime_user_path,
             open_path_in_explorer,
             open_adminer,
             launch_db_client,
@@ -1406,4 +1667,88 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running EnvStackUI");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scanner::BinaryItem;
+    use std::collections::BTreeMap;
+
+    fn dummy_bin(kind: &str, variant: Option<&str>) -> BinaryItem {
+        BinaryItem {
+            id: format!("C:\\Env\\bin\\{kind}\\default"),
+            kind: kind.to_string(),
+            name: format!("{kind}-default"),
+            version: "1.0.0".to_string(),
+            source: "portable".to_string(),
+            root_dir: format!("C:\\Env\\bin\\{kind}\\default"),
+            exe_path: format!("C:\\Env\\bin\\{kind}\\default\\{kind}.exe"),
+            bin_dir: format!("C:\\Env\\bin\\{kind}\\default"),
+            variant: variant.map(String::from),
+        }
+    }
+
+    #[test]
+    fn service_selection_initializes_from_installed_and_migrates_nginx_ports() {
+        let mut bins = BTreeMap::new();
+        bins.insert("nginx".to_string(), vec![dummy_bin("nginx", None)]);
+        bins.insert("mysql".to_string(), vec![dummy_bin("mysql", Some("MariaDB"))]);
+        bins.insert("redis".to_string(), vec![dummy_bin("redis", Some("Redis"))]);
+
+        let mut cfg = AppConfig::default();
+        cfg.ports.nginx_http = 8080;
+        cfg.ports.nginx_https = 8443;
+        for kind in ["nginx", "mysql", "redis"] {
+            cfg.active_versions
+                .insert(kind.to_string(), bins[kind][0].id.clone());
+        }
+        let inv = Inventory {
+            binaries: bins,
+            active_versions: cfg.active_versions.clone(),
+            detected_db_clients: Vec::new(),
+        };
+
+        let changed = ensure_service_selection_initialized(&mut cfg, &inv);
+        assert!(changed);
+        assert_eq!(cfg.active_web_server, "nginx");
+        assert_eq!(cfg.ports.nginx_http, 80);
+        assert_eq!(cfg.ports.nginx_https, 443);
+        assert_eq!(
+            cfg.enabled_services,
+            Some(vec!["mysql".to_string(), "redis".to_string()])
+        );
+    }
+
+    #[test]
+    fn visible_services_and_start_all_respect_exclusive_web_server_and_enabled_list() {
+        let mut bins = BTreeMap::new();
+        for kind in ["apache", "nginx", "mysql", "postgres", "redis", "mailpit"] {
+            bins.insert(kind.to_string(), vec![dummy_bin(kind, None)]);
+        }
+        bins.insert("php".to_string(), vec![dummy_bin("php", Some("NTS"))]);
+
+        let mut cfg = AppConfig::default();
+        for (kind, list) in &bins {
+            cfg.active_versions.insert(kind.clone(), list[0].id.clone());
+        }
+        cfg.active_web_server = "nginx".to_string();
+        cfg.enabled_services = Some(vec!["mysql".to_string(), "mailpit".to_string()]);
+        let inv = Inventory {
+            binaries: bins,
+            active_versions: cfg.active_versions.clone(),
+            detected_db_clients: Vec::new(),
+        };
+
+        let visible_nginx = visible_service_ids(&inv, &cfg, &HashSet::new());
+        assert_eq!(visible_nginx, vec!["nginx", "php", "mysql", "mailpit"]);
+        assert_eq!(
+            services_to_start_all(&inv, &cfg),
+            vec!["php", "mysql", "mailpit", "nginx"]
+        );
+
+        cfg.active_web_server = "none".to_string();
+        let visible_none = visible_service_ids(&inv, &cfg, &HashSet::new());
+        assert_eq!(visible_none, vec!["mysql", "mailpit"]);
+    }
 }
