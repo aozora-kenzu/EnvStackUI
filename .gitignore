@@ -6,7 +6,6 @@ dist-ssr/
 
 # Rust / Tauri
 src-tauri/target/
-src-tauri/Cargo.lock
 
 # Portable runtime data (never commit user binaries/data)
 .portable_dev/
