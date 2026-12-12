@@ -1,16 +1,32 @@
 <div align="center">
 
-<img src="src-tauri/icons/128x128.png" alt="EnvStackUI Icon" width="88" height="88" />
+<img src="src-tauri/icons/128x128.png" alt="EnvStackUI Logo" width="96" height="96" />
 
-# EnvStackUI
+<h1>EnvStackUI (v1.2.0)</h1>
 
-**Portable Local Web Stack & Multi-Runtime Manager for Windows**
+<p><strong>Portable Local Web Stack &amp; Multi-Runtime Manager for Windows</strong><br />
+Built with <strong>Rust</strong> + <strong>Tauri v2</strong> + <strong>React</strong> &middot; Zero-install portable .exe &middot; IoskeleyMono &amp; Ubuntu Sans typography</p>
 
-Fast, clean, zero-nag, 100% portable `.exe` — manage **Apache**, **Nginx**, **PHP**, **MariaDB / MySQL**, **PostgreSQL**, **Redis**, **Mailpit**, local HTTPS virtual hosts, and multi-runtime toolchains from one sleek desktop workspace.
+<p>
+  <a href="https://github.com/aozora-kenzu/EnvStackUI/actions/workflows/ci.yml"><img src="https://badges.botsec.dev/github/actions/workflow/status/aozora-kenzu/EnvStackUI/ci.yml?logo=githubactions&amp;logoColor=white" alt="CI" /></a>
+  <a href="https://github.com/aozora-kenzu/EnvStackUI/actions/workflows/release.yml"><img src="https://badges.botsec.dev/github/actions/workflow/status/aozora-kenzu/EnvStackUI/release.yml?logo=githubactions&amp;label=release&amp;logoColor=white" alt="Release build" /></a>
+  <a href="https://github.com/aozora-kenzu/EnvStackUI/releases"><img src="https://badges.botsec.dev/github/v/release/aozora-kenzu/EnvStackUI?logo=github&amp;logoColor=white" alt="Release" /></a>
+  <a href="https://github.com/aozora-kenzu/EnvStackUI/commits/main"><img src="https://badges.botsec.dev/github/last-commit/aozora-kenzu/EnvStackUI?logo=github&amp;logoColor=white" alt="Last commit" /></a>
+</p>
 
-[![CI](https://badges.botsec.dev/github/actions/workflow/status/aozora-kenzu/EnvStackUI/ci.yml?logo=githubactions&logoColor=white)](https://github.com/aozora-kenzu/EnvStackUI/actions/workflows/ci.yml) [![Release build](https://badges.botsec.dev/github/actions/workflow/status/aozora-kenzu/EnvStackUI/release.yml?logo=githubactions&label=release&logoColor=white)](https://github.com/aozora-kenzu/EnvStackUI/actions/workflows/release.yml) [![Release](https://badges.botsec.dev/github/v/release/aozora-kenzu/EnvStackUI?logo=github&logoColor=white)](https://github.com/aozora-kenzu/EnvStackUI/releases) [![Last commit](https://badges.botsec.dev/github/last-commit/aozora-kenzu/EnvStackUI?logo=github&logoColor=white)](https://github.com/aozora-kenzu/EnvStackUI/commits/main)
-[![License](https://badges.botsec.dev/github/license/aozora-kenzu/EnvStackUI?logo=github&logoColor=white)](LICENSE) [![Total downloads](https://badges.botsec.dev/github/downloads/aozora-kenzu/EnvStackUI/total?logo=github&logoColor=white)](https://github.com/aozora-kenzu/EnvStackUI/releases) ![Windows 10/11](https://badges.botsec.dev/badge/Windows-10%2F11-0078D4) ![Rust](https://badges.botsec.dev/badge/Rust-DEA584?logo=rust&logoColor=white) ![Tauri v2](https://badges.botsec.dev/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)
-[![Telegram](https://badges.botsec.dev/badge/Telegram-2CA5E0?logo=telegram&logoColor=white)](https://t.me/AozoraKZ) [![Email](https://badges.botsec.dev/badge/Email-D14836?logo=gmail&logoColor=white)](mailto:aozora@botsec.dev) [![Website](https://badges.botsec.dev/badge/Website-58a6ff?logo=googlechrome&logoColor=white)](https://botsec.dev)
+<p>
+  <a href="LICENSE"><img src="https://badges.botsec.dev/github/license/aozora-kenzu/EnvStackUI?logo=github&amp;logoColor=white" alt="License" /></a>
+  <a href="https://github.com/aozora-kenzu/EnvStackUI/releases"><img src="https://badges.botsec.dev/github/downloads/aozora-kenzu/EnvStackUI/total?logo=github&amp;logoColor=white" alt="Total downloads" /></a>
+  <img src="https://badges.botsec.dev/badge/Windows-10%2F11-0078D4" alt="Windows 10/11" />
+  <img src="https://badges.botsec.dev/badge/Rust-DEA584?logo=rust&amp;logoColor=white" alt="Rust" />
+  <img src="https://badges.botsec.dev/badge/Tauri-v2-24C8DB?logo=tauri&amp;logoColor=white" alt="Tauri v2" />
+</p>
+
+<p>
+  <a href="https://t.me/AozoraKZ"><img src="https://badges.botsec.dev/badge/Telegram-2CA5E0?logo=telegram&amp;logoColor=white" alt="Telegram" /></a>
+  <a href="mailto:aozora@botsec.dev"><img src="https://badges.botsec.dev/badge/Email-D14836?logo=gmail&amp;logoColor=white" alt="Email" /></a>
+  <a href="https://botsec.dev"><img src="https://badges.botsec.dev/badge/Website-58a6ff?logo=googlechrome&amp;logoColor=white" alt="Website" /></a>
+</p>
 
 [**Download Portable `.exe` (Latest Release)**](https://github.com/aozora-kenzu/EnvStackUI/releases/latest)
 
@@ -18,7 +34,13 @@ Fast, clean, zero-nag, 100% portable `.exe` — manage **Apache**, **Nginx**, **
 
 ---
 
-## Key Features
+## Overview
+
+**EnvStackUI** is a fast, clean, zero-nag, 100% portable `.exe` — manage **Apache**, **Nginx**, **PHP**, **MariaDB / MySQL**, **PostgreSQL**, **Redis**, **Mailpit**, local HTTPS virtual hosts, and multi-runtime toolchains from one sleek desktop workspace.
+
+---
+
+## Highlights
 
 - **100% Portable & Zero Nag** — Single standalone `.exe` (~18 MB) with zero startup white flash. No installer, no license popups, no background bloat, no OS pollution.
 - **1-Click Self-Update** — Built-in **Update & Restart** replaces the executable in-place with automatic PE & SHA-256 checksum verification and rollback safety.
@@ -63,7 +85,7 @@ Fast, clean, zero-nag, 100% portable `.exe` — manage **Apache**, **Nginx**, **
 
 ---
 
-## Quick Start
+## Portable Setup & Directory Layout
 
 1. Download **`EnvStackUI-v1.2.0-win-x64-portable.exe`** (or **`EnvStackUI-v1.2.0-win-x64-portable.zip`**) from [**GitHub Releases**](https://github.com/aozora-kenzu/EnvStackUI/releases/latest).
 2. Place it in any portable folder (for example `D:\Apps\EnvStackUI\EnvStackUI.exe`) and run it — no installation required.
@@ -84,16 +106,14 @@ EnvStackUI/
 
 4. Install runtimes from the **Packages** tab (or link an existing folder via **Services → Link Binary Folder**), select your active web server and services via **Choose Services**, then click **Start All**.
 
----
-
-## Requirements
+### Requirements
 
 - **OS**: Windows 10 / Windows 11 (64-bit)
 - **Runtime**: Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11)
 
 ---
 
-## Build from Source
+## Build, Test & Publish from Source
 
 ### Prerequisites
 
@@ -134,16 +154,16 @@ EnvStackUI bundles or connects to the following open-source projects, typography
 
 ---
 
-## License
+## Support & Links
 
-EnvStackUI is open-source software licensed under the [MIT License](LICENSE).
+- **Developer:** AKZ Team (`aozora@botsec.dev`)
+- **Repository:** `aozora-kenzu/EnvStackUI`
+- **Website:** https://botsec.dev
+- **Telegram:** https://t.me/AozoraKZ
+- **Releases & Updates:** https://github.com/aozora-kenzu/EnvStackUI/releases
 
 ---
 
-## Contact & Support
+## License
 
-- **Developer**: AKZ Team
-- **Email**: `aozora@botsec.dev`
-- **Website**: https://botsec.dev
-- **Telegram**: https://t.me/AozoraKZ
-- **Releases & Updates**: https://github.com/aozora-kenzu/EnvStackUI/releases
+EnvStackUI is open-source software licensed under the [MIT License](LICENSE).
