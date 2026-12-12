@@ -8,10 +8,9 @@
 
 Fast, clean, zero-nag, 100% portable `.exe` — manage **Apache**, **Nginx**, **PHP**, **MariaDB / MySQL**, **PostgreSQL**, **Redis**, **Mailpit**, local HTTPS virtual hosts, and multi-runtime toolchains from one sleek desktop workspace.
 
-[![Latest Release](https://img.shields.io/github/v/release/aozora-kenzu/EnvStackUI?style=flat-square&color=74ade8)](https://github.com/aozora-kenzu/EnvStackUI/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/aozora-kenzu/EnvStackUI/total?style=flat-square&color=e5c07b)](https://github.com/aozora-kenzu/EnvStackUI/releases)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-4c6fd8?style=flat-square)](https://github.com/aozora-kenzu/EnvStackUI/releases/latest)
-[![License: MIT](https://img.shields.io/badge/License-MIT-a1c181?style=flat-square)](LICENSE)
+[![CI](https://badges.botsec.dev/github/actions/workflow/status/aozora-kenzu/EnvStackUI/ci.yml?logo=githubactions&logoColor=white)](https://github.com/aozora-kenzu/EnvStackUI/actions/workflows/ci.yml) [![Release build](https://badges.botsec.dev/github/actions/workflow/status/aozora-kenzu/EnvStackUI/release.yml?logo=githubactions&label=release&logoColor=white)](https://github.com/aozora-kenzu/EnvStackUI/actions/workflows/release.yml) [![Release](https://badges.botsec.dev/github/v/release/aozora-kenzu/EnvStackUI?logo=github&logoColor=white)](https://github.com/aozora-kenzu/EnvStackUI/releases) [![Last commit](https://badges.botsec.dev/github/last-commit/aozora-kenzu/EnvStackUI?logo=github&logoColor=white)](https://github.com/aozora-kenzu/EnvStackUI/commits/main)
+[![License](https://badges.botsec.dev/github/license/aozora-kenzu/EnvStackUI?logo=github&logoColor=white)](LICENSE) [![Total downloads](https://badges.botsec.dev/github/downloads/aozora-kenzu/EnvStackUI/total?logo=github&logoColor=white)](https://github.com/aozora-kenzu/EnvStackUI/releases) ![Windows 10/11](https://badges.botsec.dev/badge/Windows-10%2F11-0078D4) ![Rust](https://badges.botsec.dev/badge/Rust-DEA584?logo=rust&logoColor=white) ![Tauri v2](https://badges.botsec.dev/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)
+[![Telegram](https://badges.botsec.dev/badge/Telegram-2CA5E0?logo=telegram&logoColor=white)](https://t.me/AozoraKZ) [![Email](https://badges.botsec.dev/badge/Email-D14836?logo=gmail&logoColor=white)](mailto:aozora@botsec.dev) [![Website](https://badges.botsec.dev/badge/Website-58a6ff?logo=googlechrome&logoColor=white)](https://botsec.dev)
 
 [**Download Portable `.exe` (Latest Release)**](https://github.com/aozora-kenzu/EnvStackUI/releases/latest)
 
