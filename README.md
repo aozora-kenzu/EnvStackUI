@@ -156,11 +156,12 @@ EnvStackUI bundles or connects to the following open-source projects, typography
 
 ## Support & Links
 
-- **Developer:** AKZ Team (`aozora@botsec.dev`)
-- **Repository:** `aozora-kenzu/EnvStackUI`
-- **Website:** https://botsec.dev
-- **Telegram:** https://t.me/AozoraKZ
-- **Releases & Updates:** https://github.com/aozora-kenzu/EnvStackUI/releases
+- **Developer:** Aozora Kenzu
+- **Organization:** AKZ Team
+- **Email:** [aozora@botsec.dev](mailto:aozora@botsec.dev)
+- **Website:** [https://botsec.dev](https://botsec.dev)
+- **Telegram:** [@AozoraKZ](https://t.me/AozoraKZ)
+- **Repository:** [aozora-kenzu/EnvStackUI](https://github.com/aozora-kenzu/EnvStackUI)
 
 ---
 
